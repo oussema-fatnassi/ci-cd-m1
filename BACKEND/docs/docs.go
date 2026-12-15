@@ -433,9 +433,17 @@ const docTemplate = `{
         "handlers.HealthResponse": {
             "type": "object",
             "properties": {
+                "commit": {
+                    "type": "string",
+                    "example": "4ff59f9"
+                },
                 "status": {
                     "type": "string",
                     "example": "ok"
+                },
+                "version": {
+                    "type": "string",
+                    "example": "1.2.3"
                 }
             }
         },

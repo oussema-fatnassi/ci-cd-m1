@@ -14,7 +14,9 @@ type MessageResponse struct {
 
 // HealthResponse is returned by health check endpoints.
 type HealthResponse struct {
-	Status string `json:"status" example:"ok"`
+	Status  string `json:"status" example:"ok"`
+	Version string `json:"version" example:"1.2.3"`
+	Commit  string `json:"commit" example:"4ff59f9"`
 }
 
 // RegisterResponse is returned after successful player registration.

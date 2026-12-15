@@ -8,8 +8,14 @@ definitions:
     type: object
   handlers.HealthResponse:
     properties:
+      commit:
+        example: 4ff59f9
+        type: string
       status:
         example: ok
+        type: string
+      version:
+        example: 1.2.3
         type: string
     type: object
   handlers.LoginRequest:
