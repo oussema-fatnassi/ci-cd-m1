@@ -74,6 +74,23 @@ Every base image is pinned to a version **and** a `sha256` digest, so the same c
 
 Go 1.25 and Node 20, used before, no longer receive security fixes, so they were upgraded to supported versions.
 
+### Backend binary
+
+The Go backend is built as a static, stripped binary:
+
+- `CGO_ENABLED=0`: needs no C library, so it runs on a minimal base image
+- `-trimpath`: contains no folder paths from the build machine
+- `-s -w`: contains no debug symbols
+
+### Image size
+
+| Backend image | Size |
+| --- | --- |
+| Base images pinned | 50.8 MB |
+| Static, stripped binary | 40.1 MB (−21%) |
+
+Measured locally with `docker images`.
+
 ## Local tools
 
 | Tool | Use |
