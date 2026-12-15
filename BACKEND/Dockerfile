@@ -16,5 +16,7 @@ RUN addgroup -g 10001 -S app && adduser -u 10001 -G app -S -D -H app
 WORKDIR /app
 COPY --from=builder /app/server .
 EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+  CMD ["/bin/sh", "-c", "wget -q --spider http://127.0.0.1:${PORT:-8080}/health || exit 1"]
 USER 10001:10001
 CMD ["./server"]
