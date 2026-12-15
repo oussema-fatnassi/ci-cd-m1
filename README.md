@@ -82,6 +82,11 @@ The Go backend is built as a static, stripped binary:
 - `-trimpath`: contains no folder paths from the build machine
 - `-s -w`: contains no debug symbols
 
+### Backend container
+
+- Runs as the non-root user `app` (UID and GID `10001`), so the API process can't write to the app folder or to system folders.
+- The binary is owned by root: the process can run it but can't modify it.
+
 ### Image size
 
 | Backend image | Size |
