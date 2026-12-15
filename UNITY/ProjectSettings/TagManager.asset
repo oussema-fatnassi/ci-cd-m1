@@ -1,0 +1,67 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!78 &1
+TagManager:
+  serializedVersion: 2
+  tags:
+  - Tank
+  - Bullet
+  - Control
+  layers:
+  - Default
+  - TransparentFX
+  - Ignore Raycast
+  - 
+  - Water
+  - UI
+  - Walkable
+  - Unwalkable
+  - Hazard
+  - Cover
+  - Obstacle
+  - Tank
+  - Bullet
+  - 
+  - 
+  - 
+  - 
+  - 
+  - 
+  - 
+  - 
+  - 
+  - 
+  - 
+  - 
+  - 
+  - 
+  - 
+  - 
+  - 
+  - 
+  - 
+  m_SortingLayers:
+  - name: Default
+    uniqueID: 0
+    locked: 0
+  - name: Background
+    uniqueID: 3012487021
+    locked: 0
+  - name: Terrain
+    uniqueID: 1405212323
+    locked: 0
+  - name: Objects
+    uniqueID: 3106351505
+    locked: 0
+  - name: Units
+    uniqueID: 3395120789
+    locked: 0
+  - name: Projectiles
+    uniqueID: 3437138737
+    locked: 0
+  - name: UI
+    uniqueID: 583413593
+    locked: 0
+  - name: Tank
+    uniqueID: 3913427223
+    locked: 0
