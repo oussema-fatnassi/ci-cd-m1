@@ -34,7 +34,7 @@ const GameViewport = ({ accessToken }: { accessToken: string | null }) => {
       iframeRef.current?.contentWindow?.postMessage(
         {
           type: 'wot:web-client-config',
-          apiBaseUrl: import.meta.env.VITE_API_URL ?? '',
+          apiBaseUrl: import.meta.env.VITE_API_URL || window.location.origin,
           accessToken: accessToken ?? '',
         },
         window.location.origin,

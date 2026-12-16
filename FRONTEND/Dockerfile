@@ -3,8 +3,6 @@ FROM node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf0
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
-ARG VITE_API_URL
-ENV VITE_API_URL=$VITE_API_URL
 COPY . .
 RUN npm run build
 
