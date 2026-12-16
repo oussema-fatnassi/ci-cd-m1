@@ -18,3 +18,4 @@ eslint.config.js
 Dockerfile
 README.md
 .DS_Store
+public/UnityBuild

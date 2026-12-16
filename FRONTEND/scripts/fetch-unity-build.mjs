@@ -1,38 +1,43 @@
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
-const repository =
-  process.env.UNITY_RELEASE_REPOSITORY ?? 'oussema-fatnassi/WarOfTanks'
 const assetName = 'waroftanks-webgl-build.tar.gz'
 const bridgeMarker = 'wot:web-client-config'
-const assetDownloadUrl =
-  process.env.UNITY_RELEASE_ASSET_URL ??
-  `https://github.com/${repository}/releases/latest/download/${assetName}`
+const assetDownloadUrl = process.env.UNITY_RELEASE_ASSET_URL
+const expectedSha256 = process.env.UNITY_BUILD_SHA256
 const outputPath =
   process.env.UNITY_BUILD_OUTPUT_PATH ??
   fileURLToPath(new URL('../public/UnityBuild/', import.meta.url))
 
-if (process.env.VERCEL !== '1' && process.env.FETCH_UNITY_BUILD !== '1') {
+if (process.env.FETCH_UNITY_BUILD !== '1') {
   console.log(
-    'Skipping Unity release download outside Vercel. Set FETCH_UNITY_BUILD=1 to fetch it locally.',
+    'Skipping the Unity build download. Set FETCH_UNITY_BUILD=1 to fetch it.',
   )
   process.exit(0)
 }
 
+if (!assetDownloadUrl || !expectedSha256) {
+  throw new Error(
+    'Set UNITY_RELEASE_ASSET_URL and UNITY_BUILD_SHA256 to fetch the Unity build.',
+  )
+}
+
 const archiveResponse = await fetch(assetDownloadUrl)
 if (!archiveResponse.ok) {
-  if (process.env.VERCEL_ENV === 'preview') {
-    console.warn(
-      `Unity release is not available yet (${archiveResponse.status}); continuing with the frontend preview only.`,
-    )
-    process.exit(0)
-  }
-
   throw new Error(
-    `Unable to download the latest Unity release (${archiveResponse.status}). Run the WebGL Build workflow on main first.`,
+    `Unable to download the Unity build (${archiveResponse.status}) from ${assetDownloadUrl}`,
+  )
+}
+
+const archive = Buffer.from(await archiveResponse.arrayBuffer())
+const actualSha256 = createHash('sha256').update(archive).digest('hex')
+if (actualSha256 !== expectedSha256) {
+  throw new Error(
+    `Unity build checksum mismatch: expected ${expectedSha256}, got ${actualSha256}`,
   )
 }
 
@@ -40,7 +45,7 @@ const temporaryDirectory = await mkdtemp(join(tmpdir(), 'waroftanks-unity-'))
 const archivePath = join(temporaryDirectory, assetName)
 
 try {
-  await writeFile(archivePath, Buffer.from(await archiveResponse.arrayBuffer()))
+  await writeFile(archivePath, archive)
   await rm(outputPath, { recursive: true, force: true })
   await mkdir(outputPath, { recursive: true })
 
@@ -57,7 +62,7 @@ try {
   const indexPath = join(outputPath, 'index.html')
   await stat(indexPath)
   await installWebClientBridge(indexPath)
-  console.log('Installed the latest Unity release into public/UnityBuild.')
+  console.log('Installed the Unity build into public/UnityBuild.')
 } finally {
   await rm(temporaryDirectory, { recursive: true, force: true })
 }

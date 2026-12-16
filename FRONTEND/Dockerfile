@@ -4,6 +4,9 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
+ARG FETCH_UNITY_BUILD=1
+ARG UNITY_RELEASE_ASSET_URL=https://github.com/oussema-fatnassi/ci-cd-m1/releases/download/unity-webgl-1/waroftanks-webgl-build.tar.gz
+ARG UNITY_BUILD_SHA256=e84f7ab38ad1c62307f6d56744b295160ca34d5d3ce71c6c2858548b1dfb030a
 RUN npm run build
 
 # Run stage
