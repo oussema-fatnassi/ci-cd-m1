@@ -51,6 +51,7 @@ Neither ruleset has a bypass list: the rules apply to everyone, administrators i
 - CodeQL code scanning (default setup)
 - Secret scanning with push protection
 - Private vulnerability reporting
+- Immutable releases: once a release is published, its files and its tag can't be changed
 
 ## Environments and secrets
 
@@ -71,8 +72,9 @@ Every base image is pinned to a version **and** a `sha256` digest, so the same c
 | Backend | runtime | `alpine:3.24` |
 | Frontend | build | `node:24-alpine` |
 | Frontend | runtime | `nginxinc/nginx-unprivileged:1.30-alpine` |
+| Database | used as is (Compose) | `mongo:7.0` |
 
-Go 1.25 and Node 20, used before, no longer receive security fixes, so they were upgraded to supported versions. `FRONTEND/.nvmrc` sets the same Node version (24) for local work and CI.
+Go 1.25 and Node 20, used before, no longer receive security fixes, so they were upgraded to supported versions. `FRONTEND/.nvmrc` sets the same Node version (24) for local work and CI. MongoDB stays on 7.0, which is supported until August 2027.
 
 ### Backend image
 
@@ -88,7 +90,9 @@ Go 1.25 and Node 20, used before, no longer receive security fixes, so they were
 ### Frontend image
 
 - **Non-root:** served by `nginx-unprivileged` as the user `nginx` (UID and GID `101`), on port 8080.
-- **Security headers** on every response: `X-Content-Type-Options`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy`, `Permissions-Policy` and a `Content-Security-Policy`, currently in report-only mode. The nginx version is hidden.
+- **No backend address in the image:** the app calls `/api` on its own site, and nginx forwards `/api/` to the `backend` service. The same image works in every environment.
+- **Security headers** on every response: `X-Content-Type-Options`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy`, `Permissions-Policy` and an enforced `Content-Security-Policy`. Scripts and API calls are allowed only from the site itself, with no inline scripts; WebAssembly is allowed for the game. The nginx version is hidden.
+- **Unity game:** downloaded during the build from the release `unity-webgl-1` of this repository. The build checks the file's SHA-256 and fails if it doesn't match. Unity's start-up script is moved out of the game page into `start.js`, so the CSP needs no exception for inline scripts.
 - **Compression:** gzip for JavaScript, CSS, JSON, SVG and WebAssembly.
 - **Caching:** files in `/assets/` have a content hash in their name and are cached for a year. `index.html` and the app's routes are always revalidated, so a new release is picked up immediately.
 - **Health check:** Docker calls `/healthz` every 30 seconds. nginx answers it directly and doesn't log it.
@@ -103,9 +107,24 @@ The `.dockerignore` files keep secrets (`.env`), tests, tool settings and the Do
 | --- | --- |
 | Backend, base images pinned | 50.8 MB |
 | Backend, static stripped binary | 40.1 MB (−21%) |
-| Frontend, final | 62.4 MB |
+| Frontend, without the game | 62.4 MB |
+| Frontend, with the Unity game | 93.5 MB (the game files are 31 MB) |
 
 Measured locally with `docker images`.
+
+## Docker Compose files
+
+| File | When it's used | What it does |
+| --- | --- | --- |
+| `docker-compose.yml` | Always | Mongo, backend and frontend. Only the frontend port (3000) is published. |
+| `docker-compose.override.yml` | Local development, loaded automatically by `docker compose` | Publishes the Mongo (27017) and backend (8080) ports, and builds the backend as a development image (`APP_ENV=development`). |
+| `docker-compose.prod.yml` | With `docker-compose.yml` only | Runs the images published on GHCR for a given `TAG` instead of building them. Without `TAG`, Compose stops with an error. |
+
+Every published port is bound to `127.0.0.1`, so only your own computer can reach it.
+
+```bash
+TAG=dev docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+```
 
 ## Local tools
 
@@ -127,9 +146,9 @@ cp BACKEND/.env.example BACKEND/.env
 docker compose up --build
 ```
 
-Set your own JWT secrets in `BACKEND/.env` before the first start. Its `APP_ENV=development` keeps Swagger on locally.
+Set your own JWT secrets in `BACKEND/.env` before the first start. Local builds are development images (`APP_ENV` comes from `docker-compose.override.yml`), so Swagger is on.
 
-- Frontend: http://localhost:3000 (health check: http://localhost:3000/healthz)
+- Frontend: http://localhost:3000 (health check: http://localhost:3000/healthz). The game is on the Play page, after logging in.
 - Backend health check: http://localhost:8080/health
 - API documentation (Swagger): http://localhost:8080/swagger/index.html
 
