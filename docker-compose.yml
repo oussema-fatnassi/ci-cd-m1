@@ -39,10 +39,7 @@ services:
       - waroftanks_network
 
   frontend:
-    build:
-      context: ./FRONTEND
-      args:
-        VITE_API_URL: http://localhost:8080
+    build: ./FRONTEND
     ports:
       - "3000:8080"
     depends_on:
