@@ -49,3 +49,12 @@ jobs:
           version: v2.16.0
           working-directory: BACKEND
           skip-cache: ${{ startsWith(github.ref, 'refs/tags/') }}
+
+      - name: Check the Swagger docs are up to date
+        run: |
+          SWAG_VERSION="$(go list -m -f '{{.Version}}' github.com/swaggo/swag)"
+          go run "github.com/swaggo/swag/cmd/swag@${SWAG_VERSION}" init -g cmd/main.go -o docs
+          git diff --exit-code -- docs || {
+            echo "::error::BACKEND/docs is out of date. Regenerate it with swag ${SWAG_VERSION} and commit the result."
+            exit 1
+          }
