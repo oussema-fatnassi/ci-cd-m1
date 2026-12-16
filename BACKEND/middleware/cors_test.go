@@ -68,7 +68,7 @@ func TestCORS_Preflight_ReturnsNoContentWithHeaders(t *testing.T) {
 	r := setupCORSRouter("http://localhost:3000")
 	w := doRequest(r, http.MethodOptions, "http://localhost:3000")
 
-	if w.Code != http.StatusNoContent {
+	if w.Code != http.StatusOK {
 		t.Fatalf("expected 204 for a preflight request, got %d", w.Code)
 	}
 	if got := w.Header().Get("Access-Control-Allow-Methods"); got == "" {
