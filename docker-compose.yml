@@ -1,9 +1,7 @@
 services:
   mongo:
-    image: mongo:7
+    image: mongo:7.0@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208
     command: ["--replSet", "rs0"]
-    ports:
-      - "27017:27017"   # expose to host so MongoDB Compass can connect
     volumes:
       - mongodb_data:/data/db
     networks:
@@ -21,8 +19,6 @@ services:
 
   backend:
     build: ./BACKEND
-    ports:
-      - "8080:8080"
     env_file:
       - ./BACKEND/.env
     depends_on:
@@ -41,7 +37,7 @@ services:
   frontend:
     build: ./FRONTEND
     ports:
-      - "3000:8080"
+      - "127.0.0.1:3000:8080"
     depends_on:
       backend:
         condition: service_healthy
