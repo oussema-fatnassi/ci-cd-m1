@@ -69,18 +69,42 @@ try {
 
 async function installWebClientBridge(indexPath) {
   let html = await readFile(indexPath, 'utf8')
-  if (html.includes(bridgeMarker)) return
+  const inlineStart = html.match(
+    /<script>([\s\S]*?createUnityInstance\([\s\S]*?)<\/script>/,
+  )
 
-  if (!html.includes('createUnityInstance(') || !html.includes('</body>')) {
+  if (!inlineStart || !html.includes('</body>')) {
     throw new Error('Unity index.html has an unsupported template shape.')
   }
 
-  html = html.replace(
+  // The Content-Security-Policy blocks inline scripts, so the code that starts
+  // Unity and the bridge to the React page are served as start.js.
+  const startScript = `${inlineStart[1].replace(
     'createUnityInstance(',
     'window.warOfTanksUnityInstancePromise = createUnityInstance(',
-  )
+  )}
+window.addEventListener('message', function (event) {
+  if (
+    event.origin !== window.location.origin ||
+    event.source !== window.parent ||
+    !event.data ||
+    event.data.type !== '${bridgeMarker}'
+  ) return;
 
-  const bridgeScript = `
+  window.warOfTanksUnityInstancePromise.then(function (unityInstance) {
+    unityInstance.SendMessage(
+      'GameManager',
+      'ConfigureWebClient',
+      JSON.stringify({
+        apiBaseUrl: event.data.apiBaseUrl || '',
+        accessToken: event.data.accessToken || ''
+      })
+    );
+  });
+});
+`
+
+  const styles = `
     <style>
       html, body {
         width: 100%;
@@ -96,30 +120,12 @@ async function installWebClientBridge(indexPath) {
         height: 100% !important;
       }
     </style>
-    <script>
-      window.addEventListener('message', function (event) {
-        if (
-          event.origin !== window.location.origin ||
-          event.source !== window.parent ||
-          !event.data ||
-          event.data.type !== '${bridgeMarker}'
-        ) return;
-
-        window.warOfTanksUnityInstancePromise.then(function (unityInstance) {
-          unityInstance.SendMessage(
-            'GameManager',
-            'ConfigureWebClient',
-            JSON.stringify({
-              apiBaseUrl: event.data.apiBaseUrl || '',
-              accessToken: event.data.accessToken || ''
-            })
-          );
-        });
-      });
-
-    </script>
   `
 
-  html = html.replace('</body>', `${bridgeScript}\n  </body>`)
+  html = html
+    .replace(inlineStart[0], '<script src="start.js"></script>')
+    .replace('</body>', `${styles}\n  </body>`)
+
+  await writeFile(join(outputPath, 'start.js'), startScript)
   await writeFile(indexPath, html)
 }
