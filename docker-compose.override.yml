@@ -1,0 +1,10 @@
+# Local development only. Docker Compose loads this file automatically
+# next to docker-compose.yml; docker-compose.prod.yml runs without it.
+services:
+  mongo:
+    ports:
+      - "127.0.0.1:27017:27017"
+  backend:
+    ports:
+      - "127.0.0.1:8080:8080"
+      
