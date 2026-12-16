@@ -1,2 +1,10 @@
-.env
+.env*
 vendor/
+**/*_test.go
+**/*.out
+.golangci.yml
+.gitignore
+.dockerignore
+Dockerfile
+README.md
+**/.DS_Store
