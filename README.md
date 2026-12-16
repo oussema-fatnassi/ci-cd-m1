@@ -1,0 +1,137 @@
+# War of Tanks: CI/CD pipeline
+
+CI/CD M1 project at La Plateforme. This repository builds a CI/CD pipeline (GitHub Actions, Docker, GitHub Container Registry) around **War of Tanks**, an existing full-stack application.
+
+## The application
+
+War of Tanks is a 2D top-down real-time strategy game. A player commands 3 tanks against 3 AI tanks to capture and hold a control zone. Match history, player stats and a leaderboard are stored by a backend and shown in a web frontend.
+
+| Part | Technology | Folder |
+| --- | --- | --- |
+| Game | Unity 2020.3 (WebGL) | `UNITY/` |
+| Backend | Go + Gin | `BACKEND/` |
+| Frontend | React + TypeScript (Vite) | `FRONTEND/` |
+| Database | MongoDB | (Docker Compose) |
+
+## Starting point
+
+- The code was imported from the original War of Tanks repository (commit `8611127`) as a single commit, without its Git history.
+- The original CI/CD was removed so the pipeline could be rebuilt from scratch:
+  - 4 GitHub Actions workflows (backend CI, code quality, E2E tests, WebGL build)
+  - the Render deployment blueprint (`render.yaml`)
+  - the Vercel configuration (`FRONTEND/vercel.json`)
+  - the deployment guide (`DEPLOYMENT.md`) and the old CI badge
+- Kept as they were: the Dockerfiles, `docker-compose.yml`, the tests (Go, Vitest, Playwright) and the lint configurations (golangci-lint, ESLint, Prettier).
+
+## Git workflow
+
+- **GitHub flow:** `main` plus one short-lived branch per issue. Every change goes through a pull request into `main`.
+- **Squash merge only:** each pull request becomes a single commit on `main`, titled with the pull request title (Conventional Commits: `feat:`, `fix:`, `build:`, `ci:`, `docs:`). Merged branches are deleted automatically.
+- **Planning:** the work is tracked in a GitHub Project, one issue per task. Labels: `Brief` (required by the subject), `bonus` (optional Kubernetes part), `extra` (beyond the subject).
+
+## Repository protection
+
+| Ruleset | Applies to | Rules |
+| --- | --- | --- |
+| `protect-main` | `main` | Pull request required, squash merge only, conversations resolved before merging, linear history, signed commits, no force push, no deletion |
+| `protect-release-tag` | tags `v*` | A release tag can't be moved, force-pushed or deleted |
+
+Neither ruleset has a bypass list: the rules apply to everyone, administrators included.
+
+## GitHub Actions settings
+
+- Actions must be pinned to a full-length commit SHA (a tag such as `@v4` is refused).
+- The `GITHUB_TOKEN` is read-only by default. Each workflow has to ask for any extra permission it needs.
+- GitHub Actions can't create or approve pull requests.
+- Workflows from contributors' forks need approval before they run.
+
+## Security features
+
+- Dependency graph, Dependabot alerts and grouped Dependabot security updates
+- CodeQL code scanning (default setup)
+- Secret scanning with push protection
+- Private vulnerability reporting
+
+## Environments and secrets
+
+| Environment | Can deploy from | Approval |
+| --- | --- | --- |
+| `development` | branch `main` | none |
+| `production` | tags `v*` | required |
+
+The Google Chat webhook URL is stored as the `GOOGLE_CHAT_WEBHOOK_URL` repository secret. No secret is stored in the code.
+
+## Docker images
+
+Every base image is pinned to a version **and** a `sha256` digest, so the same commit always builds the same image.
+
+| Image | Stage | Base image |
+| --- | --- | --- |
+| Backend | build | `golang:1.27-alpine` |
+| Backend | runtime | `alpine:3.24` |
+| Frontend | build | `node:24-alpine` |
+| Frontend | runtime | `nginxinc/nginx-unprivileged:1.30-alpine` |
+
+Go 1.25 and Node 20, used before, no longer receive security fixes, so they were upgraded to supported versions. `FRONTEND/.nvmrc` sets the same Node version (24) for local work and CI.
+
+### Backend image
+
+- **Static, stripped binary:** `CGO_ENABLED=0` (no C library needed), `-trimpath` (no folder paths from the build machine), `-s -w` (no debug symbols).
+- **Version and commit:** the `VERSION` and `COMMIT` build arguments are written into the binary and returned by `/health`, so a running container shows exactly which commit it runs.
+- **`APP_ENV` build argument** (default `production`):
+  - `production`: Swagger is off, and the refresh cookie is `Secure` with `SameSite=None`.
+  - `development`: Swagger is on, and the refresh cookie uses `SameSite=Lax`.
+  - It can still be overridden when the container starts.
+- **Non-root:** runs as the user `app` (UID and GID `10001`). The binary is owned by root, so the process can run it but can't modify it, and it can't write to the app folder.
+- **Health check:** Docker calls `/health` every 30 seconds and marks the container `healthy` or `unhealthy`.
+
+### Frontend image
+
+- **Non-root:** served by `nginx-unprivileged` as the user `nginx` (UID and GID `101`), on port 8080.
+- **Security headers** on every response: `X-Content-Type-Options`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy`, `Permissions-Policy` and a `Content-Security-Policy`, currently in report-only mode. The nginx version is hidden.
+- **Compression:** gzip for JavaScript, CSS, JSON, SVG and WebAssembly.
+- **Caching:** files in `/assets/` have a content hash in their name and are cached for a year. `index.html` and the app's routes are always revalidated, so a new release is picked up immediately.
+- **Health check:** Docker calls `/healthz` every 30 seconds. nginx answers it directly and doesn't log it.
+
+### Build context
+
+The `.dockerignore` files keep secrets (`.env`), tests, tool settings and the Dockerfile itself out of what Docker receives. Secrets can't end up in an image, and editing a test or the README doesn't rebuild the app.
+
+### Image size
+
+| Image | Size |
+| --- | --- |
+| Backend, base images pinned | 50.8 MB |
+| Backend, static stripped binary | 40.1 MB (−21%) |
+| Frontend, final | 62.4 MB |
+
+Measured locally with `docker images`.
+
+## Local tools
+
+| Tool | Use |
+| --- | --- |
+| `act` | Runs the GitHub Actions workflows locally in Docker |
+| `hadolint` | Lints the Dockerfiles |
+| `gitleaks` | Scans the Git history for secrets |
+| `actionlint`, `zizmor` | Lint and security-check the workflow files |
+| `pre-commit` | Runs checks before each commit |
+
+## Run locally
+
+Requirements: Docker Desktop.
+
+```bash
+cp BACKEND/.env.example BACKEND/.env
+docker compose up --build
+```
+
+Set your own JWT secrets in `BACKEND/.env` before the first start. Its `APP_ENV=development` keeps Swagger on locally.
+
+- Frontend: http://localhost:3000 (health check: http://localhost:3000/healthz)
+- Backend health check: http://localhost:8080/health
+- API documentation (Swagger): http://localhost:8080/swagger/index.html
+
+## Credits
+
+War of Tanks was built as a CDA project at La Plateforme by Oussema, Oroitz and Kamelia.

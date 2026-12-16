@@ -18,6 +18,12 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
+// Set at build time with -ldflags "-X main.version=... -X main.commit=..."
+var (
+	version = "dev"
+	commit  = "none"
+)
+
 // @title War of Tanks API
 // @version 1.0
 // @description REST API for War of Tanks authentication, leaderboard, player stats, and match history.
@@ -118,5 +124,5 @@ func main() {
 // @Success 200 {object} handlers.HealthResponse
 // @Router /health [get]
 func healthHandler(c *gin.Context) {
-	c.JSON(http.StatusOK, handlers.HealthResponse{Status: "ok"})
+	c.JSON(http.StatusOK, handlers.HealthResponse{Status: "ok", Version: version, Commit: commit})
 }
