@@ -62,6 +62,59 @@ Neither ruleset has a bypass list: the rules apply to everyone, administrators i
 
 The Google Chat webhook URL is stored as the `GOOGLE_CHAT_WEBHOOK_URL` repository secret. No secret is stored in the code.
 
+## CI pipeline
+
+`.github/workflows/pipeline.yml` runs on every pull request into `main`, every push to `main` and every `v*` tag. It can also be started by hand from the Actions tab.
+
+| Job | What it checks | Waits for |
+| --- | --- | --- |
+| Backend - Lint | `go vet`, golangci-lint, and that the Swagger docs in `BACKEND/docs` match the code | — |
+| Backend - Test | Go tests with the race detector, against MongoDB started as a replica set with Compose. Fails if a test is skipped or if coverage drops below the minimum | — |
+| Frontend - Lint | ESLint, Prettier and the TypeScript types | — |
+| Frontend - Test | Vitest unit tests with coverage minimums | — |
+| E2E | Playwright (Chromium) against MongoDB and the backend started with Compose | Backend - Test, Frontend - Test |
+
+The four checks run in parallel. If a unit test fails, `E2E` is skipped, so a broken change stops there. This was tested on the pull request that added the pipeline: a broken backend test turned `Backend - Test` red and `E2E` was skipped, and reverting it made every job green again.
+
+### How the workflow is protected
+
+- The `GITHUB_TOKEN` can only read the repository (`permissions: contents: read`).
+- Every action is pinned to a full commit SHA, with its version in a comment. The tools are pinned too: golangci-lint, gotestsum, and swag at the version in `go.mod`.
+- `actions/checkout` doesn't keep the token in the Git configuration (`persist-credentials: false`).
+- Every job has a timeout. A new push to a pull request cancels its older run; runs on `main` and on tags are never cancelled.
+- The Go and npm caches are used for pull requests and `main`, never for release tags, so a release is always built from scratch.
+- The frontend dependencies are installed with `npm ci --ignore-scripts`, so no package can run its own install script.
+- `actionlint` and `zizmor` check the workflow file.
+
+### Coverage minimums
+
+| | Statements | Branches | Functions | Lines |
+| --- | --- | --- | --- | --- |
+| Backend (total) | 43% | | | |
+| Frontend | 61% | 55% | 57% | 63% |
+
+They are the current values rounded down: a change that lowers coverage fails, and the minimums go up when tests are added. The frontend report counts every file in `FRONTEND/src`, including files no test imports. The frontend minimums are in `FRONTEND/vitest.config.ts`, so `npm run test:unit:coverage` fails locally exactly as in CI.
+
+### Reports
+
+| Report | When | Where |
+| --- | --- | --- |
+| Backend and frontend coverage | Every run | The run's summary page |
+| `backend-test-reports`: JUnit, `coverage.out` | Every run | Artifacts, kept 7 days |
+| `frontend-test-reports`: JUnit, HTML coverage report | Every run | Artifacts, kept 7 days |
+| `playwright-report`, backend and MongoDB logs | When `E2E` fails | Artifacts, job log |
+
+### Run a job locally
+
+```bash
+act pull_request -j backend-lint
+```
+
+- `.actrc` maps `ubuntu-24.04` to the `catthehacker/ubuntu:act-24.04` image.
+- Upload steps are skipped under `act` (`!env.ACT`), because its artifact server doesn't support the current upload action.
+- Stop the local Compose stack before running `Backend - Test` with `act`: both use the same Compose project.
+- The end-to-end tests are easier to run natively: `docker compose up -d --build --wait mongo backend`, then `npm run test:e2e` in `FRONTEND`.
+
 ## Docker images
 
 Every base image is pinned to a version **and** a `sha256` digest, so the same commit always builds the same image.

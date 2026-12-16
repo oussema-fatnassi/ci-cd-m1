@@ -34,3 +34,4 @@ test-results/
 
 # Vitest
 coverage/
+junit.xml
