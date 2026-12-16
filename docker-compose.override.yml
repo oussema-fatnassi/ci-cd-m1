@@ -5,6 +5,8 @@ services:
     ports:
       - "127.0.0.1:27017:27017"
   backend:
+    build:
+      args:
+        APP_ENV: development
     ports:
       - "127.0.0.1:8080:8080"
-      
