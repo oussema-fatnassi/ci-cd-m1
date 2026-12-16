@@ -70,29 +70,40 @@ Every base image is pinned to a version **and** a `sha256` digest, so the same c
 | Backend | build | `golang:1.27-alpine` |
 | Backend | runtime | `alpine:3.24` |
 | Frontend | build | `node:24-alpine` |
-| Frontend | runtime | `nginx:1.30-alpine` |
+| Frontend | runtime | `nginxinc/nginx-unprivileged:1.30-alpine` |
 
-Go 1.25 and Node 20, used before, no longer receive security fixes, so they were upgraded to supported versions.
+Go 1.25 and Node 20, used before, no longer receive security fixes, so they were upgraded to supported versions. `FRONTEND/.nvmrc` sets the same Node version (24) for local work and CI.
 
-### Backend binary
+### Backend image
 
-The Go backend is built as a static, stripped binary:
+- **Static, stripped binary:** `CGO_ENABLED=0` (no C library needed), `-trimpath` (no folder paths from the build machine), `-s -w` (no debug symbols).
+- **Version and commit:** the `VERSION` and `COMMIT` build arguments are written into the binary and returned by `/health`, so a running container shows exactly which commit it runs.
+- **`APP_ENV` build argument** (default `production`):
+  - `production`: Swagger is off, and the refresh cookie is `Secure` with `SameSite=None`.
+  - `development`: Swagger is on, and the refresh cookie uses `SameSite=Lax`.
+  - It can still be overridden when the container starts.
+- **Non-root:** runs as the user `app` (UID and GID `10001`). The binary is owned by root, so the process can run it but can't modify it, and it can't write to the app folder.
+- **Health check:** Docker calls `/health` every 30 seconds and marks the container `healthy` or `unhealthy`.
 
-- `CGO_ENABLED=0`: needs no C library, so it runs on a minimal base image
-- `-trimpath`: contains no folder paths from the build machine
-- `-s -w`: contains no debug symbols
+### Frontend image
 
-### Backend container
+- **Non-root:** served by `nginx-unprivileged` as the user `nginx` (UID and GID `101`), on port 8080.
+- **Security headers** on every response: `X-Content-Type-Options`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy`, `Permissions-Policy` and a `Content-Security-Policy`, currently in report-only mode. The nginx version is hidden.
+- **Compression:** gzip for JavaScript, CSS, JSON, SVG and WebAssembly.
+- **Caching:** files in `/assets/` have a content hash in their name and are cached for a year. `index.html` and the app's routes are always revalidated, so a new release is picked up immediately.
+- **Health check:** Docker calls `/healthz` every 30 seconds. nginx answers it directly and doesn't log it.
 
-- Runs as the non-root user `app` (UID and GID `10001`), so the API process can't write to the app folder or to system folders.
-- The binary is owned by root: the process can run it but can't modify it.
+### Build context
+
+The `.dockerignore` files keep secrets (`.env`), tests, tool settings and the Dockerfile itself out of what Docker receives. Secrets can't end up in an image, and editing a test or the README doesn't rebuild the app.
 
 ### Image size
 
-| Backend image | Size |
+| Image | Size |
 | --- | --- |
-| Base images pinned | 50.8 MB |
-| Static, stripped binary | 40.1 MB (−21%) |
+| Backend, base images pinned | 50.8 MB |
+| Backend, static stripped binary | 40.1 MB (−21%) |
+| Frontend, final | 62.4 MB |
 
 Measured locally with `docker images`.
 
@@ -111,11 +122,13 @@ Measured locally with `docker images`.
 Requirements: Docker Desktop.
 
 ```bash
-cp BACKEND/.env.example BACKEND/.env    # then set your own JWT secrets
+cp BACKEND/.env.example BACKEND/.env
 docker compose up --build
 ```
 
-- Frontend: http://localhost:3000
+Set your own JWT secrets in `BACKEND/.env` before the first start. Its `APP_ENV=development` keeps Swagger on locally.
+
+- Frontend: http://localhost:3000 (health check: http://localhost:3000/healthz)
 - Backend health check: http://localhost:8080/health
 - API documentation (Swagger): http://localhost:8080/swagger/index.html
 
