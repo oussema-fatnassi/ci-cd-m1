@@ -116,6 +116,7 @@ Measured locally with `docker images`.
 | `gitleaks` | Scans the Git history for secrets |
 | `actionlint`, `zizmor` | Lint and security-check the workflow files |
 | `pre-commit` | Runs checks before each commit |
+| `fnm` | Installs and switches to the Node version in `FRONTEND/.nvmrc` (24) when you enter `FRONTEND` |
 
 ## Run locally
 
