@@ -33,10 +33,18 @@ War of Tanks is a 2D top-down real-time strategy game. A player commands 3 tanks
 
 | Ruleset | Applies to | Rules |
 | --- | --- | --- |
-| `protect-main` | `main` | Pull request required, squash merge only, conversations resolved before merging, linear history, signed commits, no force push, no deletion |
+| `protect-main` | `main` | Pull request required, squash merge only, conversations resolved before merging, linear history, signed commits, required status checks, no force push, no deletion |
 | `protect-release-tag` | tags `v*` | A release tag can't be moved, force-pushed or deleted |
 
 Neither ruleset has a bypass list: the rules apply to everyone, administrators included.
+
+A pull request into `main` can be merged only when these 11 checks have passed:
+
+- `Backend - Lint`, `Backend - Test`, `Frontend - Lint`, `Frontend - Test`, `E2E`
+- `Security - Secrets`, `Security - Dockerfiles`, `Security - Go dependencies`, `Security - npm dependencies`, `Security - Workflows`
+- `PR title`
+
+The branch must also be up to date with `main`, so the checks have run on exactly the code that will be merged. Each check must come from GitHub Actions: a status with the same name sent by anything else doesn't count.
 
 ## GitHub Actions settings
 
@@ -74,17 +82,43 @@ The Google Chat webhook URL is stored as the `GOOGLE_CHAT_WEBHOOK_URL` repositor
 | Frontend - Test | Vitest unit tests with coverage minimums | — |
 | E2E | Playwright (Chromium) against MongoDB and the backend started with Compose | Backend - Test, Frontend - Test |
 
-The four checks run in parallel. If a unit test fails, `E2E` is skipped, so a broken change stops there. This was tested on the pull request that added the pipeline: a broken backend test turned `Backend - Test` red and `E2E` was skipped, and reverting it made every job green again.
+Every job except `E2E` starts at once, the security checks below included. If a unit test fails, `E2E` is skipped, so a broken change stops there. This was tested on the pull request that added the pipeline: a broken backend test turned `Backend - Test` red and `E2E` was skipped, and reverting it made every job green again.
+
+### Security checks
+
+| Job | What it checks |
+| --- | --- |
+| Security - Secrets | gitleaks scans every commit in the Git history (`fetch-depth: 0`) for passwords, keys and tokens. A secret it finds is redacted in the log |
+| Security - Dockerfiles | hadolint checks both Dockerfiles against Docker best practices |
+| Security - Go dependencies | govulncheck looks for known vulnerabilities in the Go modules and the Go standard library. It fails only when the backend code actually calls the vulnerable function |
+| Security - npm dependencies | `npm audit` fails on a high or critical vulnerability in a production dependency |
+| Security - Workflows | actionlint checks the workflows' syntax, expressions and shell scripts. zizmor looks for security problems: template injection, unpinned actions, excess permissions, cache poisoning |
+
+`npm audit` leaves out the development dependencies (`--omit=dev`). Vite, ESLint, Vitest and Playwright only build and test the site: the frontend image contains only the built files from `dist`, served by nginx.
+
+These checks found real problems when they were added:
+
+- govulncheck found vulnerabilities in `golang.org/x/net` and `golang.org/x/text` that the backend code reaches. Both modules were updated.
+- On the next run, it found vulnerabilities in the Go standard library: the runner had Go 1.27.4 installed, and the fixes are in 1.27.5. `actions/setup-go` now always installs the latest patch release (`check-latest: true`).
+- zizmor flagged the Go and npm caches as a cache-poisoning risk on release tags. The caches are now turned off for tags.
+
+### PR title
+
+`.github/workflows/pr-title.yml` checks that the pull request title follows [Conventional Commits](https://www.conventionalcommits.org/), for example `fix(api): handle empty matches`. Squash merge turns the title into the commit message on `main`, so this keeps the history readable.
+
+It's a separate workflow because its trigger is different: it also runs when only the title is edited, which shouldn't run the whole pipeline again. It has no permissions (`permissions: {}`), and the title reaches the script only through `env:`, so a crafted title can't run commands.
 
 ### How the workflow is protected
 
 - The `GITHUB_TOKEN` can only read the repository (`permissions: contents: read`).
-- Every action is pinned to a full commit SHA, with its version in a comment. The tools are pinned too: golangci-lint, gotestsum, and swag at the version in `go.mod`.
+- Every action is pinned to a full commit SHA, with its version in a comment. The tools are pinned too: golangci-lint, gotestsum, govulncheck, and swag at the version in `go.mod`.
+- gitleaks, hadolint, actionlint and zizmor are downloaded at a fixed version and checked against their SHA-256 before they run. A file that doesn't match stops the job.
 - `actions/checkout` doesn't keep the token in the Git configuration (`persist-credentials: false`).
 - Every job has a timeout. A new push to a pull request cancels its older run; runs on `main` and on tags are never cancelled.
 - The Go and npm caches are used for pull requests and `main`, never for release tags, so a release is always built from scratch.
 - The frontend dependencies are installed with `npm ci --ignore-scripts`, so no package can run its own install script.
-- `actionlint` and `zizmor` check the workflow file.
+- Data from the event, such as the pull request title, reaches a script only through `env:`, never written directly into a `run:` script.
+- `actionlint` and `zizmor` check the workflow files on every run (`Security - Workflows`).
 
 ### Coverage minimums
 
