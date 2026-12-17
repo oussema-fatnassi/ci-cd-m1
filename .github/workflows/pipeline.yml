@@ -5,7 +5,8 @@ on:
     branches: [main]
   push:
     branches: [main]
-    tags: ["v*"]
+    # Release tags only: v1.2.3. A tag such as v-test doesn't start a release.
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
 
 permissions:
@@ -376,6 +377,14 @@ jobs:
         run: |
           "$RUNNER_TEMP/hadolint" BACKEND/Dockerfile FRONTEND/Dockerfile
 
+      - name: Check the Compose files
+        run: |
+          cp BACKEND/.env.example BACKEND/.env
+          echo "Local development: docker-compose.yml + docker-compose.override.yml"
+          docker compose config --quiet
+          echo "Pushed images: docker-compose.yml + docker-compose.prod.yml"
+          TAG=dev docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
+
   go-dependencies:
     name: Security - Go dependencies
     runs-on: ubuntu-24.04
@@ -457,3 +466,208 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           "$RUNNER_TEMP/zizmor" --format=github .github/workflows
+
+  build:
+    name: Build - ${{ matrix.image }}
+    needs:
+      - backend-lint
+      - backend-test
+      - frontend-lint
+      - frontend-test
+      - e2e
+      - secrets
+      - dockerfiles
+      - go-dependencies
+      - npm-dependencies
+      - workflows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write # push the images to GHCR
+      id-token: write # sign the build provenance attestation
+      attestations: write # store the build provenance attestation
+      security-events: write # upload the Trivy scan to the Security tab
+    outputs:
+      backend-digest: ${{ steps.summary.outputs.backend-digest }}
+      frontend-digest: ${{ steps.summary.outputs.frontend-digest }}
+    env:
+      TRIVY_VERSION: "0.77.0"
+      TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+      # Images are pushed only by a push to main or a release tag: never from a
+      # pull request, and never from a manual run.
+      PUSH: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: backend
+            context: BACKEND
+            description: War of Tanks API (Go, Gin), storing players and matches in MongoDB
+          - image: frontend
+            context: FRONTEND
+            description: War of Tanks web app (React) and Unity WebGL game, served by nginx
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cache-binary: false
+
+      - name: Generate the image tags and labels
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        env:
+          # GHCR reads the description from the image index once provenance is attached.
+          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+        with:
+          images: ghcr.io/${{ github.repository }}/${{ matrix.image }}
+          tags: |
+            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/main' }}
+            type=raw,value=dev-{{sha}},enable=${{ github.ref == 'refs/heads/main' }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha
+          labels: |
+            org.opencontainers.image.title=War of Tanks ${{ matrix.image }}
+            org.opencontainers.image.description=${{ matrix.description }}
+          annotations: |
+            org.opencontainers.image.title=War of Tanks ${{ matrix.image }}
+            org.opencontainers.image.description=${{ matrix.description }}
+
+      - name: Build the image
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          build-args: |
+            APP_ENV=${{ startsWith(github.ref, 'refs/tags/v') && 'production' || 'development' }}
+            VERSION=${{ steps.meta.outputs.version }}
+            COMMIT=${{ github.sha }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          load: true
+          push: false
+          provenance: false
+          sbom: false
+
+      - name: Install Trivy
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/trivy.tar.gz" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  $RUNNER_TEMP/trivy.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP" trivy
+
+      - name: Scan the image with Trivy
+        id: scan
+        env:
+          IMAGE: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
+        run: |
+          "$RUNNER_TEMP/trivy" image \
+            --scanners vuln \
+            --ignore-unfixed \
+            --no-progress \
+            --skip-version-check \
+            --format json \
+            --output "$RUNNER_TEMP/trivy.json" \
+            "$IMAGE"
+          "$RUNNER_TEMP/trivy" convert --format sarif --output "$RUNNER_TEMP/trivy.sarif" "$RUNNER_TEMP/trivy.json"
+          "$RUNNER_TEMP/trivy" convert --format table --severity HIGH,CRITICAL "$RUNNER_TEMP/trivy.json"
+
+      - name: Upload the scan to the Security tab
+        if: ${{ !cancelled() && !env.ACT && steps.scan.outcome == 'success' }}
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: ${{ runner.temp }}/trivy.sarif
+          category: trivy-${{ matrix.image }}
+
+      - name: Fail on critical vulnerabilities
+        env:
+          IMAGE_NAME: ${{ matrix.image }}
+        run: |
+          if ! "$RUNNER_TEMP/trivy" convert \
+              --severity CRITICAL \
+              --exit-code 1 \
+              --format json \
+              --output /dev/null \
+              "$RUNNER_TEMP/trivy.json"; then
+            echo "::error::The ${IMAGE_NAME} image has CRITICAL vulnerabilities that have a fix. Update the base image or the dependency, or add an exception with its reason to .trivyignore."
+            exit 1
+          fi
+          echo "No CRITICAL vulnerability with a fix in the ${IMAGE_NAME} image."
+
+      - name: Log in to GHCR
+        if: ${{ env.PUSH == 'true' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Same inputs as "Build the image": every layer comes from the builder's cache,
+      # so the pushed image has the same content as the scanned one.
+      - name: Push the image with its provenance and SBOM
+        id: push
+        if: ${{ env.PUSH == 'true' }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          build-args: |
+            APP_ENV=${{ startsWith(github.ref, 'refs/tags/v') && 'production' || 'development' }}
+            VERSION=${{ steps.meta.outputs.version }}
+            COMMIT=${{ github.sha }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          push: true
+          provenance: mode=max
+          sbom: true
+
+      - name: Attest the build provenance
+        if: ${{ env.PUSH == 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}/${{ matrix.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          # Storage records only exist for organization-owned repositories.
+          create-storage-record: false
+
+      - name: Write the summary
+        id: summary
+        if: ${{ !cancelled() }}
+        env:
+          IMAGE_NAME: ${{ matrix.image }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          {
+            echo "### ${IMAGE_NAME} image"
+            echo
+            if [ -n "$DIGEST" ]; then
+              echo "Pushed to GHCR with digest \`${DIGEST}\`."
+            else
+              echo "Built and scanned, not pushed: images are pushed only from \`main\` and \`v*\` tags."
+            fi
+            echo
+            while IFS= read -r tag; do
+              echo "- \`${tag}\`"
+            done <<< "$TAGS"
+            if [ -f "$RUNNER_TEMP/trivy.json" ]; then
+              echo
+              echo "Trivy, vulnerabilities with a fix (after \`.trivyignore\`):"
+              echo
+              echo "| Critical | High | Medium | Low |"
+              echo "| --- | --- | --- | --- |"
+              jq -r '[.Results[]?.Vulnerabilities[]?.Severity] as $s
+                | [("CRITICAL", "HIGH", "MEDIUM", "LOW") as $level | $s | map(select(. == $level)) | length]
+                | "| " + (map(tostring) | join(" | ")) + " |"' "$RUNNER_TEMP/trivy.json"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$DIGEST" ]; then
+            echo "${IMAGE_NAME}-digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          fi

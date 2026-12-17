@@ -1,0 +1,17 @@
+# Trivy exceptions, read by the Build jobs of .github/workflows/pipeline.yml.
+# Each line needs a reason and an expiry date (exp:YYYY-MM-DD). After that date
+# Trivy reports the vulnerability again and the build fails until someone checks it.
+
+# nginx 1.30.6 in nginxinc/nginx-unprivileged:1.30-alpine, the latest image on
+# 2026-12-17. The fixes are in nginx 1.30.7, which the image doesn't ship yet.
+# FRONTEND/nginx.conf serves plain HTTP/1.1 on port 8080: no mail proxy, no HTTP/2,
+# no HTTP/3 and no TLS, so none of these code paths can be reached.
+
+# Use-after-free in the mail proxy server: no mail {} block.
+CVE-2026-113425 exp:2027-01-31
+# Use-after-free with HTTP/3: no "listen ... quic".
+CVE-2026-121810 exp:2027-01-31
+# Flow control window overflow in HTTP/2: no "http2 on".
+CVE-2026-123007 exp:2027-01-31
+# Use-after-free with HTTP/2: no "http2 on".
+CVE-2026-123633 exp:2027-01-31
