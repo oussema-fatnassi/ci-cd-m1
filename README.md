@@ -38,10 +38,11 @@ War of Tanks is a 2D top-down real-time strategy game. A player commands 3 tanks
 
 Neither ruleset has a bypass list: the rules apply to everyone, administrators included.
 
-A pull request into `main` can be merged only when these 11 checks have passed:
+A pull request into `main` can be merged only when these 13 checks have passed:
 
 - `Backend - Lint`, `Backend - Test`, `Frontend - Lint`, `Frontend - Test`, `E2E`
 - `Security - Secrets`, `Security - Dockerfiles`, `Security - Go dependencies`, `Security - npm dependencies`, `Security - Workflows`
+- `Build - backend`, `Build - frontend`
 - `PR title`
 
 The branch must also be up to date with `main`, so the checks have run on exactly the code that will be merged. Each check must come from GitHub Actions: a status with the same name sent by anything else doesn't count.
@@ -72,7 +73,7 @@ The Google Chat webhook URL is stored as the `GOOGLE_CHAT_WEBHOOK_URL` repositor
 
 ## CI pipeline
 
-`.github/workflows/pipeline.yml` runs on every pull request into `main`, every push to `main` and every `v*` tag. It can also be started by hand from the Actions tab.
+`.github/workflows/pipeline.yml` runs on every pull request into `main`, every push to `main` and every release tag (`vX.Y.Z`, for example `v1.2.3`). It can also be started by hand from the Actions tab; a manual run never pushes images.
 
 | Job | What it checks | Waits for |
 | --- | --- | --- |
@@ -81,15 +82,16 @@ The Google Chat webhook URL is stored as the `GOOGLE_CHAT_WEBHOOK_URL` repositor
 | Frontend - Lint | ESLint, Prettier and the TypeScript types | — |
 | Frontend - Test | Vitest unit tests with coverage minimums | — |
 | E2E | Playwright (Chromium) against MongoDB and the backend started with Compose | Backend - Test, Frontend - Test |
+| Build - backend, Build - frontend | Build the image, scan it with Trivy, and push it to GHCR from `main` and release tags (see [Image publishing](#image-publishing)) | every other job |
 
-Every job except `E2E` starts at once, the security checks below included. If a unit test fails, `E2E` is skipped, so a broken change stops there. This was tested on the pull request that added the pipeline: a broken backend test turned `Backend - Test` red and `E2E` was skipped, and reverting it made every job green again.
+Every job except `E2E` and the two `Build` jobs starts at once, the security checks below included. If a unit test fails, `E2E` is skipped; if any check fails, no image is built or pushed. This was tested on the pull request that added the pipeline: a broken backend test turned `Backend - Test` red and `E2E` was skipped, and reverting it made every job green again.
 
 ### Security checks
 
 | Job | What it checks |
 | --- | --- |
 | Security - Secrets | gitleaks scans every commit in the Git history (`fetch-depth: 0`) for passwords, keys and tokens. A secret it finds is redacted in the log |
-| Security - Dockerfiles | hadolint checks both Dockerfiles against Docker best practices |
+| Security - Dockerfiles | hadolint checks both Dockerfiles against Docker best practices. `docker compose config` checks that both Compose setups, local development and pushed images, are valid |
 | Security - Go dependencies | govulncheck looks for known vulnerabilities in the Go modules and the Go standard library. It fails only when the backend code actually calls the vulnerable function |
 | Security - npm dependencies | `npm audit` fails on a high or critical vulnerability in a production dependency |
 | Security - Workflows | actionlint checks the workflows' syntax, expressions and shell scripts. zizmor looks for security problems: template injection, unpinned actions, excess permissions, cache poisoning |
@@ -112,7 +114,8 @@ It's a separate workflow because its trigger is different: it also runs when onl
 
 - The `GITHUB_TOKEN` can only read the repository (`permissions: contents: read`).
 - Every action is pinned to a full commit SHA, with its version in a comment. The tools are pinned too: golangci-lint, gotestsum, govulncheck, and swag at the version in `go.mod`.
-- gitleaks, hadolint, actionlint and zizmor are downloaded at a fixed version and checked against their SHA-256 before they run. A file that doesn't match stops the job.
+- gitleaks, hadolint, actionlint, zizmor and Trivy are downloaded at a fixed version and checked against their SHA-256 before they run. A file that doesn't match stops the job.
+- Only the `Build` jobs get more permissions, each with a comment in the workflow: `packages: write` to push, `id-token: write` and `attestations: write` to sign the attestation, `security-events: write` for the Trivy report. They push only for a push to `main` or a release tag.
 - `actions/checkout` doesn't keep the token in the Git configuration (`persist-credentials: false`).
 - Every job has a timeout. A new push to a pull request cancels its older run; runs on `main` and on tags are never cancelled.
 - The Go and npm caches are used for pull requests and `main`, never for release tags, so a release is always built from scratch.
@@ -158,6 +161,8 @@ The time of a run is set by its longest chain of jobs: `Backend - Test`, then `E
 
 The slowest part of `E2E` is now building the backend image (about 40 s, with no layer cache) and installing Playwright's system packages.
 
+The two `Build` jobs, added afterwards, wait for every check and add about 1 to 1.5 minutes: a pull request now takes about 4 min 20 s from start to finish.
+
 ### Run a job locally
 
 ```bash
@@ -171,7 +176,7 @@ act pull_request -j backend-lint
 
 ## Docker images
 
-Every base image is pinned to a version **and** a `sha256` digest, so the same commit always builds the same image.
+Every base image is pinned to a version **and** a `sha256` digest, so a base image can't change without a commit. The runtime stages then install Alpine's latest security fixes (`apk upgrade`), because the base images lag behind them: two builds of the same commit can have newer patch versions of those packages, and every build is scanned before it's pushed.
 
 | Image | Stage | Base image |
 | --- | --- | --- |
@@ -197,6 +202,7 @@ Go 1.25 and Node 20, used before, no longer receive security fixes, so they were
 ### Frontend image
 
 - **Non-root:** served by `nginx-unprivileged` as the user `nginx` (UID and GID `101`), on port 8080.
+- **Dependencies:** installed with `npm ci --ignore-scripts --no-audit --no-fund`, like in the CI jobs: no package can run its own install script.
 - **No backend address in the image:** the app calls `/api` on its own site, and nginx forwards `/api/` to the `backend` service. The same image works in every environment.
 - **Security headers** on every response: `X-Content-Type-Options`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy`, `Permissions-Policy` and an enforced `Content-Security-Policy`. Scripts and API calls are allowed only from the site itself, with no inline scripts; WebAssembly is allowed for the game. The nginx version is hidden.
 - **Unity game:** downloaded during the build from the release `unity-webgl-1` of this repository. The build checks the file's SHA-256 and fails if it doesn't match. Unity's start-up script is moved out of the game page into `start.js`, so the CSP needs no exception for inline scripts.
@@ -219,6 +225,54 @@ The `.dockerignore` files keep secrets (`.env`), tests, tool settings and the Do
 
 Measured locally with `docker images`.
 
+## Image publishing
+
+The two `Build` jobs start once every check has passed. Each one builds its image, scans it, and pushes it to GHCR when the run comes from a push to `main` or a release tag.
+
+| Image | Name |
+| --- | --- |
+| Backend | `ghcr.io/oussema-fatnassi/ci-cd-m1/backend` |
+| Frontend | `ghcr.io/oussema-fatnassi/ci-cd-m1/frontend` |
+
+Both packages are public and linked to this repository, so anyone can pull them without logging in.
+
+### Tags
+
+| Run | Tags | `APP_ENV` | Pushed |
+| --- | --- | --- | --- |
+| Pull request | `sha-<short sha>` | `development` | No: built and scanned only |
+| Push to `main` | `dev`, `dev-<short sha>`, `sha-<short sha>` | `development` | Yes |
+| Release tag `v1.2.3` | `1.2.3`, `1.2`, `latest`, `sha-<short sha>` | `production` | Yes |
+
+`dev` and `latest` move with every build and are meant for people. Deployments use the image digest, or a tag that never moves (`dev-<short sha>`, `1.2.3`). The backend also receives `VERSION` (`dev` or `1.2.3`) and `COMMIT`, which its `/health` endpoint returns. Each image has its own title and description, as labels and as annotations on the image index, which is where GHCR reads them.
+
+### Vulnerability scan
+
+Trivy scans every image before it's pushed: the Alpine packages, and for the backend the Go libraries compiled into the binary. Only vulnerabilities that have a fix count (`--ignore-unfixed`).
+
+- A CRITICAL vulnerability fails the job, so the image is never pushed. HIGH and lower are reported without blocking.
+- The results go to the Security tab (Code scanning, categories `trivy-backend` and `trivy-frontend`) and to the run's summary page.
+- Trivy is downloaded at a fixed version and checked against its SHA-256. It isn't run through `aquasecurity/trivy-action`, whose tags were moved to credential-stealing code in March 2026.
+- `apk upgrade` in both runtime stages took the frontend image from 36 vulnerabilities (5 CRITICAL, 31 HIGH) to 6, all in nginx itself (4 CRITICAL, 2 HIGH), and the backend from 10 HIGH to none.
+
+Exceptions go in `.trivyignore` only, each with its reason and an expiry date. It holds 4 CRITICAL vulnerabilities of nginx 1.30.6, fixed in 1.30.7, which `nginxinc/nginx-unprivileged:1.30-alpine` doesn't ship yet. None of them can be reached: `FRONTEND/nginx.conf` serves plain HTTP/1.1, with no mail proxy, HTTP/2, HTTP/3 or TLS. They expire on 2027-01-31: after that date the build fails again until someone checks them.
+
+### Provenance, SBOM and attestation
+
+Each pushed image carries a detailed build provenance (`mode=max`: source, commit, workflow, build arguments) and an SBOM listing every package in it. A signed build attestation is stored next to it in GHCR, so anyone can check that an image was built by this workflow:
+
+```bash
+gh attestation verify oci://ghcr.io/oussema-fatnassi/ci-cd-m1/backend:dev -R oussema-fatnassi/ci-cd-m1
+```
+
+Each `Build` job writes its image's tags, digest and vulnerability counts to the run's summary page, and exposes the digest as a job output (`backend-digest`, `frontend-digest`) for the deployment.
+
+### Scan the image that is pushed
+
+The job builds the image once and keeps it on the runner, scans it, then builds again to push. The second build reuses every layer of the first, so the pushed image has the same content as the scanned one.
+
+There's no layer cache between runs. It was tried with GitHub's cache (`type=gha`) and measured: loading and saving it cost 30 to 40 s per image, while the steps it could skip take 3 to 7 s. The slow steps run on every commit anyway, because `VERSION` and `COMMIT` change the Go build.
+
 ## Docker Compose files
 
 | File | When it's used | What it does |
@@ -227,7 +281,7 @@ Measured locally with `docker images`.
 | `docker-compose.override.yml` | Local development, loaded automatically by `docker compose` | Publishes the Mongo (27017) and backend (8080) ports, and builds the backend as a development image (`APP_ENV=development`). |
 | `docker-compose.prod.yml` | With `docker-compose.yml` only | Runs the images published on GHCR for a given `TAG` instead of building them. Without `TAG`, Compose stops with an error. |
 
-Every published port is bound to `127.0.0.1`, so only your own computer can reach it.
+Every published port is bound to `127.0.0.1`, so only your own computer can reach it. `Security - Dockerfiles` checks both setups on every run with `docker compose config`.
 
 ```bash
 TAG=dev docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
