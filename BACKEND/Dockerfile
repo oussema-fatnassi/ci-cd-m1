@@ -12,7 +12,10 @@ RUN CGO_ENABLED=0 go build -trimpath \
 
 # Run the binary in a minimal image
 FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
-RUN addgroup -g 10001 -S app && adduser -u 10001 -G app -S -D -H app
+# The base image lags behind Alpine's security fixes: install them at build time.
+RUN apk upgrade --no-cache \
+    && addgroup -g 10001 -S app \
+    && adduser -u 10001 -G app -S -D -H app
 ARG APP_ENV=production
 ENV APP_ENV=${APP_ENV}
 WORKDIR /app
