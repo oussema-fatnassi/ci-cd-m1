@@ -122,7 +122,7 @@ jobs:
           go run gotest.tools/gotestsum@v1.13.0
           --junitfile junit.xml
           --format testname
-          -- -race -covermode=atomic -coverprofile=coverage.out ./...
+          -- -race -count=1 -covermode=atomic -coverprofile=coverage.out ./...
 
       - name: Check that no test was skipped
         run: |
@@ -256,6 +256,22 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Start MongoDB and the backend in the background
+        working-directory: .
+        run: |
+          cp BACKEND/.env.example BACKEND/.env
+          sed -i \
+            -e "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/" \
+            -e "s/^JWT_REFRESH_SECRET=.*/JWT_REFRESH_SECRET=$(openssl rand -hex 32)/" \
+            BACKEND/.env
+          (
+            if docker compose up -d --build --wait mongo backend; then
+              echo 0 > "$RUNNER_TEMP/compose.status"
+            else
+              echo 1 > "$RUNNER_TEMP/compose.status"
+            fi
+          ) > "$RUNNER_TEMP/compose.log" 2>&1 < /dev/null &
+
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -274,17 +290,24 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Install Chromium for Playwright
-        run: npx --no-install playwright install --with-deps chromium
+        run: npx --no-install playwright install --with-deps --only-shell chromium
 
-      - name: Start MongoDB and the backend
+      - name: Wait for MongoDB and the backend
         working-directory: .
         run: |
-          cp BACKEND/.env.example BACKEND/.env
-          sed -i \
-            -e "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/" \
-            -e "s/^JWT_REFRESH_SECRET=.*/JWT_REFRESH_SECRET=$(openssl rand -hex 32)/" \
-            BACKEND/.env
-          docker compose up -d --build --wait mongo backend
+          for _ in $(seq 1 180); do
+            if [ -f "$RUNNER_TEMP/compose.status" ]; then
+              break
+            fi
+            sleep 1
+          done
+          echo "::group::Docker Compose output"
+          cat "$RUNNER_TEMP/compose.log"
+          echo "::endgroup::"
+          if [ "$(cat "$RUNNER_TEMP/compose.status" 2>/dev/null)" != "0" ]; then
+            echo "::error::MongoDB and the backend did not start."
+            exit 1
+          fi
           curl --fail --silent --show-error http://localhost:8080/api/v1/health
 
       - name: Run the end-to-end tests
