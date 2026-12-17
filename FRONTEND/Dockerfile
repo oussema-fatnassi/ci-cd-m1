@@ -2,7 +2,7 @@
 FROM node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS builder
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY . .
 ARG FETCH_UNITY_BUILD=1
 ARG UNITY_RELEASE_ASSET_URL=https://github.com/oussema-fatnassi/ci-cd-m1/releases/download/unity-webgl-1/waroftanks-webgl-build.tar.gz
