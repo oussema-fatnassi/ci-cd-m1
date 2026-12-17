@@ -138,6 +138,26 @@ They are the current values rounded down: a change that lowers coverage fails, a
 | `frontend-test-reports`: JUnit, HTML coverage report | Every run | Artifacts, kept 7 days |
 | `playwright-report`, backend and MongoDB logs | When `E2E` fails | Artifacts, job log |
 
+### Run time
+
+The time of a run is set by its longest chain of jobs: `Backend - Test`, then `E2E`. Every other job finishes while that chain runs.
+
+| | Before | After |
+| --- | --- | --- |
+| Backend - Test | 1 min 52 s | 39 s |
+| E2E starts after | 1 min 55 s | 43 s |
+| E2E | 2 min 09 s | 1 min 48 s |
+| Whole pipeline | 4 min 04 s | 2 min 31 s |
+
+- `Backend - Test` has its own cache for the Go modules and the compiled packages, `-race` builds included. The other Go jobs share `setup-go`'s cache, which only the first job to finish saves, so the test builds used to be compiled again on every run (about 60 s).
+- `-count=1` makes Go run every backend test against MongoDB, even when the cache holds a result for the same code.
+- `Backend - Test` starts MongoDB right after checkout, so the database boots while Go is being set up.
+- `E2E` builds and starts the backend in the background while it installs the npm packages and Playwright, then waits for it. The Compose output appears in the job log once it's done.
+- Playwright installs only Chromium's headless shell (`--only-shell`), the only browser the tests use.
+- `npm ci` runs with `--no-audit`. Once the npm cache is restored, the audit it runs after installing is its only network request: it never fails the job, and it took up to 80 s when the registry was slow. `Security - npm dependencies` runs the real audit.
+
+The slowest part of `E2E` is now building the backend image (about 40 s, with no layer cache) and installing Playwright's system packages.
+
 ### Run a job locally
 
 ```bash
