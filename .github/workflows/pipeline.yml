@@ -311,3 +311,27 @@ jobs:
       - name: Scan the Git history for secrets
         run: |
           "$RUNNER_TEMP/gitleaks" git --redact --verbose .
+
+  dockerfiles:
+    name: Security - Dockerfiles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      HADOLINT_VERSION: "2.16.1"
+      HADOLINT_SHA256: a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install hadolint
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/hadolint" \
+            "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-linux-x86_64"
+          echo "${HADOLINT_SHA256}  $RUNNER_TEMP/hadolint" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/hadolint"
+
+      - name: Lint the Dockerfiles
+        run: |
+          "$RUNNER_TEMP/hadolint" BACKEND/Dockerfile FRONTEND/Dockerfile
