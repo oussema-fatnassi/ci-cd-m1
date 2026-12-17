@@ -75,18 +75,33 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Start MongoDB
+        working-directory: .
+        run: |
+          cp BACKEND/.env.example BACKEND/.env
+          docker compose up -d mongo
+
       - name: Set up Go
+        id: setup-go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           check-latest: true
-          cache-dependency-path: BACKEND/go.sum
-          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+          cache: false
 
-      - name: Start MongoDB as a replica set
+      - name: Cache the Go modules and test builds
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-test-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('BACKEND/go.sum') }}
+          restore-keys: go-test-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-
+          lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
+
+      - name: Wait for MongoDB to be a replica set primary
         working-directory: .
         run: |
-          cp BACKEND/.env.example BACKEND/.env
           docker compose up -d --wait mongo
           for _ in $(seq 1 30); do
             primary="$(docker compose exec -T mongo mongosh --quiet --eval 'db.hello().isWritablePrimary' || true)"
@@ -107,7 +122,7 @@ jobs:
           go run gotest.tools/gotestsum@v1.13.0
           --junitfile junit.xml
           --format testname
-          -- -race -covermode=atomic -coverprofile=coverage.out ./...
+          -- -race -count=1 -covermode=atomic -coverprofile=coverage.out ./...
 
       - name: Check that no test was skipped
         run: |
@@ -165,7 +180,7 @@ jobs:
           lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
 
       - name: Install the dependencies
-        run: npm ci --ignore-scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Run ESLint
         run: npm run lint
@@ -204,7 +219,7 @@ jobs:
           lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
 
       - name: Install the dependencies
-        run: npm ci --ignore-scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Run the unit tests with coverage
         run: npm run test:unit:coverage -- --reporter=default --reporter=junit --outputFile.junit=junit.xml
@@ -241,6 +256,22 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Start MongoDB and the backend in the background
+        working-directory: .
+        run: |
+          cp BACKEND/.env.example BACKEND/.env
+          sed -i \
+            -e "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/" \
+            -e "s/^JWT_REFRESH_SECRET=.*/JWT_REFRESH_SECRET=$(openssl rand -hex 32)/" \
+            BACKEND/.env
+          (
+            if docker compose up -d --build --wait mongo backend; then
+              echo 0 > "$RUNNER_TEMP/compose.status"
+            else
+              echo 1 > "$RUNNER_TEMP/compose.status"
+            fi
+          ) > "$RUNNER_TEMP/compose.log" 2>&1 < /dev/null &
+
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -256,20 +287,27 @@ jobs:
           lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
 
       - name: Install the dependencies
-        run: npm ci --ignore-scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Install Chromium for Playwright
-        run: npx --no-install playwright install --with-deps chromium
+        run: npx --no-install playwright install --with-deps --only-shell chromium
 
-      - name: Start MongoDB and the backend
+      - name: Wait for MongoDB and the backend
         working-directory: .
         run: |
-          cp BACKEND/.env.example BACKEND/.env
-          sed -i \
-            -e "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/" \
-            -e "s/^JWT_REFRESH_SECRET=.*/JWT_REFRESH_SECRET=$(openssl rand -hex 32)/" \
-            BACKEND/.env
-          docker compose up -d --build --wait mongo backend
+          for _ in $(seq 1 180); do
+            if [ -f "$RUNNER_TEMP/compose.status" ]; then
+              break
+            fi
+            sleep 1
+          done
+          echo "::group::Docker Compose output"
+          cat "$RUNNER_TEMP/compose.log"
+          echo "::endgroup::"
+          if [ "$(cat "$RUNNER_TEMP/compose.status" 2>/dev/null)" != "0" ]; then
+            echo "::error::MongoDB and the backend did not start."
+            exit 1
+          fi
           curl --fail --silent --show-error http://localhost:8080/api/v1/health
 
       - name: Run the end-to-end tests
