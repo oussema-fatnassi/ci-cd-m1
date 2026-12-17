@@ -335,3 +335,48 @@ jobs:
       - name: Lint the Dockerfiles
         run: |
           "$RUNNER_TEMP/hadolint" BACKEND/Dockerfile FRONTEND/Dockerfile
+
+  go-dependencies:
+    name: Security - Go dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: BACKEND
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: BACKEND/go.sum
+          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+      - name: Check for known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  npm-dependencies:
+    name: Security - npm dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: FRONTEND
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: FRONTEND/.nvmrc
+          package-manager-cache: false
+
+      - name: Check the production dependencies for known vulnerabilities
+        run: npm audit --omit=dev --audit-level=high
