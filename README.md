@@ -234,7 +234,7 @@ The two `Build` jobs start once every check has passed. Each one builds its imag
 | Backend | `ghcr.io/oussema-fatnassi/ci-cd-m1/backend` |
 | Frontend | `ghcr.io/oussema-fatnassi/ci-cd-m1/frontend` |
 
-Both packages are public and linked to this repository, so anyone can pull them without logging in.
+Both packages are public and linked to this repository, so anyone can pull them without logging in. The images are built for `linux/amd64`, the usual architecture of servers and Kubernetes clusters.
 
 ### Tags
 
@@ -279,13 +279,17 @@ There's no layer cache between runs. It was tried with GitHub's cache (`type=gha
 | --- | --- | --- |
 | `docker-compose.yml` | Always | Mongo, backend and frontend. Only the frontend port (3000) is published. |
 | `docker-compose.override.yml` | Local development, loaded automatically by `docker compose` | Publishes the Mongo (27017) and backend (8080) ports, and builds the backend as a development image (`APP_ENV=development`). |
-| `docker-compose.prod.yml` | With `docker-compose.yml` only | Runs the images published on GHCR for a given `TAG` instead of building them. Without `TAG`, Compose stops with an error. |
+| `docker-compose.prod.yml` | With `docker-compose.yml` only | Runs the images published on GHCR for a given `TAG` instead of building them. Without `TAG`, Compose stops with an error. The images are `linux/amd64`: on an Apple Silicon Mac, Docker runs them through emulation. |
 
 Every published port is bound to `127.0.0.1`, so only your own computer can reach it. `Security - Dockerfiles` checks both setups on every run with `docker compose config`.
 
 ```bash
-TAG=dev docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+export TAG=dev
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --wait
+docker compose -f docker-compose.yml -f docker-compose.prod.yml down
 ```
+
+`TAG` is needed by every command on these files, `down` included, so export it once.
 
 ## Local tools
 
