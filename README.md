@@ -241,10 +241,10 @@ Both packages are public and linked to this repository, so anyone can pull them 
 | Run | Tags | `APP_ENV` | Pushed |
 | --- | --- | --- | --- |
 | Pull request | `sha-<short sha>` | `development` | No: built and scanned only |
-| Push to `main` | `dev`, `dev-<short sha>`, `sha-<short sha>` | `development` | Yes |
-| Release tag `v1.2.3` | `1.2.3`, `1.2`, `latest`, `sha-<short sha>` | `production` | Yes |
+| Push to `main` | `dev`, `dev-<short sha>` | `development` | Yes |
+| Release tag `v1.2.3` | `1.2.3`, `1.2`, `latest` | `production` | Yes |
 
-`dev` and `latest` move with every build and are meant for people. Deployments use the image digest, or a tag that never moves (`dev-<short sha>`, `1.2.3`). The backend also receives `VERSION` (`dev` or `1.2.3`) and `COMMIT`, which its `/health` endpoint returns. Each image has its own title and description, as labels and as annotations on the image index, which is where GHCR reads them.
+`dev` and `latest` move with every build and are meant for people. Deployments use the image digest, or a tag that never moves (`dev-<short sha>`, `1.2.3`). There's no pushed tag named after the commit alone: the dev and prod builds of one commit are different images, and the first release showed such a tag (`sha-750b8ba`) moving from one to the other. `sha-<short sha>` is now only the local name of the image scanned on a pull request, or on a manual run from another branch. The backend also receives `VERSION` (`dev` or `1.2.3`) and `COMMIT`, which its `/health` endpoint returns. Each image has its own title and description, as labels and as annotations on the image index, which is where GHCR reads them.
 
 ### Vulnerability scan
 
