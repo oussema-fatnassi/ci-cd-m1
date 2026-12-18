@@ -29,12 +29,15 @@ jobs:
       run:
         working-directory: BACKEND
     steps:
-      - name: Check out the code
+      # A step marked &name is written once and reused in later jobs as *name (YAML anchor).
+      - &checkout
+        name: Check out the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up Go
+      - &setup-go
+        name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -71,11 +74,9 @@ jobs:
     env:
       COVERAGE_MIN: "43"
     steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
 
+      # Started first, so MongoDB boots while Go is being set up.
       - name: Start MongoDB
         working-directory: .
         run: |
@@ -100,21 +101,9 @@ jobs:
           restore-keys: go-test-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-
           lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
 
-      - name: Wait for MongoDB to be a replica set primary
+      - name: Wait for MongoDB
         working-directory: .
-        run: |
-          docker compose up -d --wait mongo
-          for _ in $(seq 1 30); do
-            primary="$(docker compose exec -T mongo mongosh --quiet --eval 'db.hello().isWritablePrimary' || true)"
-            if [ "$primary" = "true" ]; then
-              echo "MongoDB is ready"
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "::error::MongoDB did not become a writable replica set primary."
-          docker compose logs mongo
-          exit 1
+        run: docker compose up -d --wait mongo
 
       - name: Run the tests
         env:
@@ -161,18 +150,17 @@ jobs:
       run:
         working-directory: FRONTEND
     steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
 
-      - name: Set up Node
+      - &setup-node
+        name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: FRONTEND/.nvmrc
           package-manager-cache: false
 
-      - name: Cache the npm downloads
+      - &npm-cache
+        name: Cache the npm downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
@@ -180,7 +168,8 @@ jobs:
           restore-keys: npm-${{ runner.os }}-
           lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
 
-      - name: Install the dependencies
+      - &npm-install
+        name: Install the dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Run ESLint
@@ -200,27 +189,10 @@ jobs:
       run:
         working-directory: FRONTEND
     steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: FRONTEND/.nvmrc
-          package-manager-cache: false
-
-      - name: Cache the npm downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('FRONTEND/package-lock.json') }}
-          restore-keys: npm-${{ runner.os }}-
-          lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
-
-      - name: Install the dependencies
-        run: npm ci --ignore-scripts --no-audit --no-fund
+      - *checkout
+      - *setup-node
+      - *npm-cache
+      - *npm-install
 
       - name: Run the unit tests with coverage
         run: npm run test:unit:coverage -- --reporter=default --reporter=junit --outputFile.junit=junit.xml
@@ -252,12 +224,14 @@ jobs:
       run:
         working-directory: FRONTEND
     steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
+      - *setup-node
+      - *npm-cache
+      - *npm-install
 
-      - name: Start MongoDB and the backend in the background
+      # Building the backend image takes about a minute: Docker builds it in the
+      # background (&) while Playwright installs Chromium, then the step waits for it.
+      - name: Start the backend and install Chromium
         working-directory: .
         run: |
           cp BACKEND/.env.example BACKEND/.env
@@ -265,50 +239,10 @@ jobs:
             -e "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/" \
             -e "s/^JWT_REFRESH_SECRET=.*/JWT_REFRESH_SECRET=$(openssl rand -hex 32)/" \
             BACKEND/.env
-          (
-            if docker compose up -d --build --wait mongo backend; then
-              echo 0 > "$RUNNER_TEMP/compose.status"
-            else
-              echo 1 > "$RUNNER_TEMP/compose.status"
-            fi
-          ) > "$RUNNER_TEMP/compose.log" 2>&1 < /dev/null &
-
-      - name: Set up Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: FRONTEND/.nvmrc
-          package-manager-cache: false
-
-      - name: Cache the npm downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('FRONTEND/package-lock.json') }}
-          restore-keys: npm-${{ runner.os }}-
-          lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
-
-      - name: Install the dependencies
-        run: npm ci --ignore-scripts --no-audit --no-fund
-
-      - name: Install Chromium for Playwright
-        run: npx --no-install playwright install --with-deps --only-shell chromium
-
-      - name: Wait for MongoDB and the backend
-        working-directory: .
-        run: |
-          for _ in $(seq 1 180); do
-            if [ -f "$RUNNER_TEMP/compose.status" ]; then
-              break
-            fi
-            sleep 1
-          done
-          echo "::group::Docker Compose output"
-          cat "$RUNNER_TEMP/compose.log"
-          echo "::endgroup::"
-          if [ "$(cat "$RUNNER_TEMP/compose.status" 2>/dev/null)" != "0" ]; then
-            echo "::error::MongoDB and the backend did not start."
-            exit 1
-          fi
+          docker compose up -d --build --wait mongo backend &
+          compose=$!
+          (cd FRONTEND && npx --no-install playwright install --with-deps --only-shell chromium)
+          wait "$compose"
           curl --fail --silent --show-error http://localhost:8080/api/v1/health
 
       - name: Run the end-to-end tests
@@ -361,10 +295,7 @@ jobs:
       HADOLINT_VERSION: "2.16.1"
       HADOLINT_SHA256: a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244
     steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
 
       - name: Install hadolint
         run: |
@@ -393,18 +324,8 @@ jobs:
       run:
         working-directory: BACKEND
     steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          check-latest: true
-          cache-dependency-path: BACKEND/go.sum
-          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+      - *checkout
+      - *setup-go
 
       - name: Check for known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
@@ -417,16 +338,8 @@ jobs:
       run:
         working-directory: FRONTEND
     steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: FRONTEND/.nvmrc
-          package-manager-cache: false
+      - *checkout
+      - *setup-node
 
       - name: Check the production dependencies for known vulnerabilities
         run: npm audit --omit=dev --audit-level=high
@@ -441,10 +354,7 @@ jobs:
       ZIZMOR_VERSION: "1.33.1"
       ZIZMOR_SHA256: 3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43
     steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
 
       - name: Install actionlint and zizmor
         run: |
@@ -494,6 +404,11 @@ jobs:
     env:
       TRIVY_VERSION: "0.77.0"
       TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+      # Settings for every Trivy scan: known vulnerabilities only, and only those with a fix.
+      TRIVY_SCANNERS: vuln
+      TRIVY_IGNORE_UNFIXED: "true"
+      TRIVY_NO_PROGRESS: "true"
+      TRIVY_SKIP_VERSION_CHECK: "true"
       # Images are pushed only by a push to main or a release tag: never from a
       # pull request, and never from a manual run.
       PUSH: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
@@ -508,10 +423,7 @@ jobs:
             context: FRONTEND
             description: War of Tanks web app (React) and Unity WebGL game, served by nginx
     steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -543,11 +455,10 @@ jobs:
             org.opencontainers.image.description=${{ matrix.description }}
 
       - name: Build the image
-        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.context }}
-          build-args: |
+          build-args: &build-args |
             APP_ENV=${{ startsWith(github.ref, 'refs/tags/v') && 'production' || 'development' }}
             VERSION=${{ steps.meta.outputs.version }}
             COMMIT=${{ github.sha }}
@@ -570,16 +481,8 @@ jobs:
         env:
           IMAGE: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
         run: |
-          "$RUNNER_TEMP/trivy" image \
-            --scanners vuln \
-            --ignore-unfixed \
-            --no-progress \
-            --skip-version-check \
-            --format json \
-            --output "$RUNNER_TEMP/trivy.json" \
-            "$IMAGE"
-          "$RUNNER_TEMP/trivy" convert --format sarif --output "$RUNNER_TEMP/trivy.sarif" "$RUNNER_TEMP/trivy.json"
-          "$RUNNER_TEMP/trivy" convert --format table --severity HIGH,CRITICAL "$RUNNER_TEMP/trivy.json"
+          "$RUNNER_TEMP/trivy" image --format sarif --output "$RUNNER_TEMP/trivy.sarif" "$IMAGE"
+          "$RUNNER_TEMP/trivy" image --severity HIGH,CRITICAL "$IMAGE"
 
       - name: Upload the scan to the Security tab
         if: ${{ !cancelled() && !env.ACT && steps.scan.outcome == 'success' }}
@@ -590,18 +493,12 @@ jobs:
 
       - name: Fail on critical vulnerabilities
         env:
-          IMAGE_NAME: ${{ matrix.image }}
+          IMAGE: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
         run: |
-          if ! "$RUNNER_TEMP/trivy" convert \
-              --severity CRITICAL \
-              --exit-code 1 \
-              --format json \
-              --output /dev/null \
-              "$RUNNER_TEMP/trivy.json"; then
-            echo "::error::The ${IMAGE_NAME} image has CRITICAL vulnerabilities that have a fix. Update the base image or the dependency, or add an exception with its reason to .trivyignore."
+          "$RUNNER_TEMP/trivy" image --severity CRITICAL --exit-code 1 --quiet "$IMAGE" || {
+            echo "::error::CRITICAL vulnerabilities with a fix. Update the base image or the dependency, or add an exception with its reason to .trivyignore."
             exit 1
-          fi
-          echo "No CRITICAL vulnerability with a fix in the ${IMAGE_NAME} image."
+          }
 
       - name: Log in to GHCR
         if: ${{ env.PUSH == 'true' }}
@@ -611,7 +508,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Same inputs as "Build the image": every layer comes from the builder's cache,
+      # Same inputs as "Build the image": every layer comes from the first build,
       # so the pushed image has the same content as the scanned one.
       - name: Push the image with its provenance and SBOM
         id: push
@@ -619,10 +516,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.context }}
-          build-args: |
-            APP_ENV=${{ startsWith(github.ref, 'refs/tags/v') && 'production' || 'development' }}
-            VERSION=${{ steps.meta.outputs.version }}
-            COMMIT=${{ github.sha }}
+          build-args: *build-args
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
@@ -650,26 +544,8 @@ jobs:
         run: |
           {
             echo "### ${IMAGE_NAME} image"
-            echo
-            if [ -n "$DIGEST" ]; then
-              echo "Pushed to GHCR with digest \`${DIGEST}\`."
-            else
-              echo "Built and scanned, not pushed: images are pushed only from \`main\` and \`v*\` tags."
-            fi
-            echo
-            while IFS= read -r tag; do
-              echo "- \`${tag}\`"
-            done <<< "$TAGS"
-            if [ -f "$RUNNER_TEMP/trivy.json" ]; then
-              echo
-              echo "Trivy, vulnerabilities with a fix (after \`.trivyignore\`):"
-              echo
-              echo "| Critical | High | Medium | Low |"
-              echo "| --- | --- | --- | --- |"
-              jq -r '[.Results[]?.Vulnerabilities[]?.Severity] as $s
-                | [("CRITICAL", "HIGH", "MEDIUM", "LOW") as $level | $s | map(select(. == $level)) | length]
-                | "| " + (map(tostring) | join(" | ")) + " |"' "$RUNNER_TEMP/trivy.json"
-            fi
+            echo "- Tags: $(tr '\n' ' ' <<< "$TAGS")"
+            echo "- Digest: ${DIGEST:-not pushed (only main and release tags push images)}"
           } >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$DIGEST" ]; then
             echo "${IMAGE_NAME}-digest=${DIGEST}" >> "$GITHUB_OUTPUT"
