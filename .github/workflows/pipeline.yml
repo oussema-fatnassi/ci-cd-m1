@@ -70,8 +70,6 @@ jobs:
         working-directory: BACKEND
     env:
       COVERAGE_MIN: "43"
-    outputs:
-      failed-tests: ${{ steps.failed.outputs.tests }}
     steps:
       - name: Check out the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -119,7 +117,6 @@ jobs:
           exit 1
 
       - name: Run the tests
-        id: tests
         env:
           MONGODB_TEST_URI: mongodb://localhost:27017/?directConnection=true
         run: >-
@@ -127,23 +124,6 @@ jobs:
           --junitfile junit.xml
           --format testname
           -- -race -count=1 -covermode=atomic -coverprofile=coverage.out ./...
-
-      - name: List the failing tests
-        id: failed
-        if: ${{ failure() && steps.tests.outcome == 'failure' }}
-        run: |
-          if [ ! -f junit.xml ]; then
-            echo "tests=[]" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          python3 - junit.xml >> "$GITHUB_OUTPUT" <<'PY'
-          import json, sys, xml.etree.ElementTree as ET
-          failed = []
-          for case in ET.parse(sys.argv[1]).getroot().iter("testcase"):
-              if case.find("failure") is not None or case.find("error") is not None:
-                  failed.append(f"{case.get('name')} ({case.get('classname')})")
-          print("tests=" + json.dumps(failed[:10]))
-          PY
 
       - name: Check that no test was skipped
         run: |
@@ -219,8 +199,6 @@ jobs:
     defaults:
       run:
         working-directory: FRONTEND
-    outputs:
-      failed-tests: ${{ steps.failed.outputs.tests }}
     steps:
       - name: Check out the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -245,25 +223,7 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Run the unit tests with coverage
-        id: tests
         run: npm run test:unit:coverage -- --reporter=default --reporter=junit --outputFile.junit=junit.xml
-
-      - name: List the failing tests
-        id: failed
-        if: ${{ failure() && steps.tests.outcome == 'failure' }}
-        run: |
-          if [ ! -f junit.xml ]; then
-            echo "tests=[]" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          python3 - junit.xml >> "$GITHUB_OUTPUT" <<'PY'
-          import json, sys, xml.etree.ElementTree as ET
-          failed = []
-          for case in ET.parse(sys.argv[1]).getroot().iter("testcase"):
-              if case.find("failure") is not None or case.find("error") is not None:
-                  failed.append(f"{case.get('name')} ({case.get('classname')})")
-          print("tests=" + json.dumps(failed[:10]))
-          PY
 
       - name: Write the coverage summary
         if: ${{ !cancelled() }}
@@ -729,191 +689,44 @@ jobs:
       - npm-dependencies
       - workflows
       - build
-    # Runs after a success or a failure. A cancelled run (replaced by a newer push
-    # to the same pull request) sends nothing.
+    # Runs after a success or a failure, not when the run is cancelled.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read # read the commit's message and author
-      actions: read # list the failed jobs and read their logs
+    permissions: {}
     steps:
-      - name: Build the message
-        id: message
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NEEDS: ${{ toJSON(needs) }}
-          EVENT_NAME: ${{ github.event_name }}
-          ACTOR: ${{ github.triggering_actor }}
-          REF_NAME: ${{ github.ref_name }}
-          REF_TYPE: ${{ github.ref_type }}
-          HEAD_REF: ${{ github.head_ref }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
-          run_url="$repo_url/actions/runs/$GITHUB_RUN_ID"
-          commit_url="$repo_url/commit/$HEAD_SHA"
-          short_sha="${HEAD_SHA:0:7}"
-
-          status="$(jq -r '[.[].result]
-            | if any(. == "failure") then "failure"
-              elif any(. == "cancelled") then "cancelled"
-              else "success" end' <<< "$NEEDS")"
-
-          gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA" \
-            --jq '{message: (.commit.message | split("\n")[0]), author: (.author.login // .commit.author.name)}' \
-            > "$RUNNER_TEMP/commit.json"
-
-          case "$EVENT_NAME" in
-            pull_request) trigger="pull request" ;;
-            workflow_dispatch) trigger="manual run" ;;
-            *) trigger="$EVENT_NAME" ;;
-          esac
-          if [ "$EVENT_NAME" = pull_request ]; then
-            where="$HEAD_REF"
-            thread="$HEAD_REF"
-          elif [ "$REF_TYPE" = tag ]; then
-            where="release $REF_NAME"
-            thread="releases"
-          else
-            where="$REF_NAME"
-            thread="$REF_NAME"
-          fi
-
-          # On failure: each failed job with its error lines and the log lines just before.
-          echo '[]' > "$RUNNER_TEMP/failures.json"
-          if [ "$status" = failure ]; then
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
-              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | [.id, .name, .html_url] | @tsv' \
-              | head -n 5 > "$RUNNER_TEMP/failed-jobs.tsv"
-            while IFS=$'\t' read -r job_id job_name job_url; do
-              gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$job_id/logs" > "$RUNNER_TEMP/job.log" 2>/dev/null || true
-              sed -E 's/^[0-9-]+T[0-9:.]+Z ?//; s/\x1b\[[0-9;]*m//g' "$RUNNER_TEMP/job.log" | cut -c1-160 > "$RUNNER_TEMP/job.txt"
-              first="$(grep -n -m1 '^##\[error\]' "$RUNNER_TEMP/job.txt" | cut -d: -f1 || true)"
-              if [ -n "$first" ]; then
-                head -n "$((first - 1))" "$RUNNER_TEMP/job.txt" | grep -v '^##\[' | tail -n 15 > "$RUNNER_TEMP/job.tail" || true
-                grep '^##\[error\]' "$RUNNER_TEMP/job.txt" | head -n 3 | sed 's/^##\[error\]//' > "$RUNNER_TEMP/job.errors" || true
-              else
-                grep -v '^##\[' "$RUNNER_TEMP/job.txt" | tail -n 15 > "$RUNNER_TEMP/job.tail" || true
-                : > "$RUNNER_TEMP/job.errors"
-              fi
-              jq --arg name "$job_name" --arg url "$job_url" \
-                --rawfile errors "$RUNNER_TEMP/job.errors" --rawfile log "$RUNNER_TEMP/job.tail" \
-                '. + [{name: $name, url: $url, errors: $errors, log: $log}]' \
-                "$RUNNER_TEMP/failures.json" > "$RUNNER_TEMP/failures.next"
-              mv "$RUNNER_TEMP/failures.next" "$RUNNER_TEMP/failures.json"
-            done < "$RUNNER_TEMP/failed-jobs.tsv"
-          fi
-
-          # On a push to main or a release tag: the images pushed (see the build job).
-          images_tags=""
-          if [ "$EVENT_NAME" = push ] && [ "$REF_TYPE" = tag ]; then
-            version="${REF_NAME#v}"
-            images_tags="$version, ${version%.*}, latest"
-          elif [ "$EVENT_NAME" = push ] && [ "$REF_NAME" = main ]; then
-            images_tags="dev, dev-$short_sha"
-          fi
-
-          jq -n \
-            --arg status "$status" --arg where "$where" --arg trigger "$trigger" --arg actor "$ACTOR" \
-            --arg repo "$GITHUB_REPOSITORY" --arg run_url "$run_url" \
-            --arg commit_url "$commit_url" --arg short_sha "$short_sha" \
-            --arg pr_number "$PR_NUMBER" --arg pr_title "$PR_TITLE" --arg pr_url "$repo_url/pull/$PR_NUMBER" \
-            --arg images_tags "$images_tags" \
-            --slurpfile commit "$RUNNER_TEMP/commit.json" \
-            --slurpfile failures "$RUNNER_TEMP/failures.json" \
-            --argjson needs "$NEEDS" '
-            def esc: gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;");
-            def lines: split("\n") | map(select(. != "") | esc) | join("<br>");
-            $commit[0] as $c | $failures[0] as $failed
-            | ([$needs["backend-test"].outputs["failed-tests"], $needs["frontend-test"].outputs["failed-tests"]]
-                | map(select(. != null and . != "") | fromjson) | add // []) as $tests
-            | {success: "✅ Pipeline passed", failure: "❌ Pipeline failed", cancelled: "⚪ Pipeline cancelled"}[$status] as $title
-            | {
-                text: "\($title): \($repo), \($where)",
-                cardsV2: [{
-                  cardId: "pipeline",
-                  card: {
-                    header: {title: $title, subtitle: "\($repo) · \($where) · \($trigger)"},
-                    sections: ([
-                      {widgets: ([
-                        (if $pr_number != "" then {decoratedText: {topLabel: "Pull request", wrapText: true,
-                          text: "<a href=\"\($pr_url)\">#\($pr_number)</a> \($pr_title | esc)"}} else empty end),
-                        {decoratedText: {topLabel: "Commit", wrapText: true,
-                          text: "<a href=\"\($commit_url)\">\($short_sha)</a> \($c.message | esc)"}},
-                        {decoratedText: {topLabel: "Author", text: ($c.author | esc)}},
-                        {decoratedText: {topLabel: "Started by", text: "\($actor | esc) (\($trigger))"}}
-                      ])},
-                      (if ($failed | length) > 0 then {
-                        header: "Failed jobs",
-                        collapsible: true,
-                        uncollapsibleWidgetsCount: ($failed | length),
-                        widgets: (
-                          [$failed[] | {textParagraph: {text: (
-                            "<b><a href=\"\(.url)\">\(.name | esc)</a></b>"
-                            + (if .errors != "" then "<br><font color=\"#d93025\">\(.errors | lines)</font>" else "" end))}}]
-                          + [$failed[] | select(.log != "") | {textParagraph: {text:
-                            "<b>\(.name | esc), last log lines</b><br>\(.log | lines)"}}])
-                      } else empty end),
-                      (if ($tests | length) > 0 then {
-                        header: "Failing tests",
-                        widgets: [{textParagraph: {text: ($tests | map(esc) | join("<br>"))}}]
-                      } else empty end),
-                      (if $images_tags != "" and $status == "success" then {
-                        header: "Images pushed to GHCR (\($images_tags))",
-                        widgets: [
-                          ("backend", "frontend") as $image
-                          | $needs.build.outputs["\($image)-digest"] as $digest
-                          | select($digest != null and $digest != "")
-                          | {decoratedText: {topLabel: "ghcr.io/\($repo)/\($image)", text: $digest, wrapText: true}}
-                        ]
-                      } else empty end),
-                      {widgets: [{buttonList: {buttons: ([
-                        {text: "Open the run", onClick: {openLink: {url: $run_url}}},
-                        {text: "Open the commit", onClick: {openLink: {url: $commit_url}}},
-                        (if $pr_number != "" then {text: "Open the pull request", onClick: {openLink: {url: $pr_url}}} else empty end)
-                      ])}}]}
-                    ])
-                  }
-                }]
-              }' > "$RUNNER_TEMP/chat-message.json"
-
-          size="$(wc -c < "$RUNNER_TEMP/chat-message.json")"
-          if [ "$size" -gt 30000 ]; then
-            echo "::warning::The message is $size bytes: sending it without the log lines."
-            jq '.cardsV2[0].card.sections |= map(if .header == "Failed jobs"
-                  then .widgets |= .[:.uncollapsibleWidgetsCount] | del(.collapsible, .uncollapsibleWidgetsCount)
-                  else . end)' \
-              "$RUNNER_TEMP/chat-message.json" > "$RUNNER_TEMP/chat-message.small"
-            mv "$RUNNER_TEMP/chat-message.small" "$RUNNER_TEMP/chat-message.json"
-          fi
-
-          echo "thread-key=$(jq -rn --arg thread "$thread" '$thread | @uri')" >> "$GITHUB_OUTPUT"
-          echo "Status: $status, thread: $thread, message: $(wc -c < "$RUNNER_TEMP/chat-message.json") bytes"
-
-      - name: Send it to Google Chat
+      - name: Send the result to Google Chat
         env:
           WEBHOOK: ${{ secrets.GOOGLE_CHAT_WEBHOOK_URL }}
-          THREAD_KEY: ${{ steps.message.outputs.thread-key }}
+          NEEDS: ${{ toJSON(needs) }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          MESSAGE: ${{ github.event.pull_request.title || github.event.head_commit.message }}
+          AUTHOR: ${{ github.actor }}
         run: |
           if [ -z "$WEBHOOK" ]; then
-            echo "::warning::GOOGLE_CHAT_WEBHOOK_URL isn't available to this run (for example a pull request from a fork): no message sent."
+            echo "::warning::No GOOGLE_CHAT_WEBHOOK_URL secret in this run: no message sent."
             exit 0
           fi
-          case "$WEBHOOK" in
-            https://chat.googleapis.com/*) ;;
-            *) echo "::error::GOOGLE_CHAT_WEBHOOK_URL isn't a Google Chat webhook URL."; exit 1 ;;
-          esac
-          code="$(curl --silent --show-error --max-time 15 \
-            --output "$RUNNER_TEMP/chat-response.json" --write-out '%{http_code}' \
-            --header 'Content-Type: application/json; charset=UTF-8' \
-            --data-binary "@$RUNNER_TEMP/chat-message.json" \
-            "${WEBHOOK}&threadKey=${THREAD_KEY}&messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD")" || code="000"
-          if [ "${code:0:1}" != 2 ]; then
-            echo "::error::Google Chat refused the message (HTTP $code)."
-            cat "$RUNNER_TEMP/chat-response.json" >&2 || true
-            exit 1
+
+          failed="$(jq -r 'to_entries | map(select(.value.result == "failure") | .key) | join(", ")' <<< "$NEEDS")"
+          if [ -z "$failed" ]; then
+            text="*Pipeline passed* on \`$BRANCH\`"
+          else
+            text="*Pipeline failed* on \`$BRANCH\`"
           fi
-          echo "Message sent to Google Chat (HTTP $code)."
+          text+=$'\n'"Commit: <$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$SHA|${SHA:0:7}> ${MESSAGE%%$'\n'*}"
+          text+=$'\n'"Author: $AUTHOR"
+          if [ -n "$failed" ]; then
+            text+=$'\n'"Failed jobs: $failed"
+          fi
+          text+=$'\n'"<$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID|Open the run>"
+
+          # One thread per branch in the Chat space
+          thread="$(jq -rn --arg branch "$BRANCH" '$branch | @uri')"
+          jq -n --arg text "$text" '{text: $text}' \
+            | curl --fail --silent --show-error --max-time 15 \
+                --header 'Content-Type: application/json' --data @- \
+                "$WEBHOOK&threadKey=$thread&messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD" \
+                > /dev/null
+          echo "Message sent to Google Chat."
