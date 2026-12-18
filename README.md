@@ -42,7 +42,7 @@ A pull request into `main` can be merged only when these 13 checks have passed:
 
 - `Backend - Lint`, `Backend - Test`, `Frontend - Lint`, `Frontend - Test`, `E2E`
 - `Security - Secrets`, `Security - Dockerfiles`, `Security - Go dependencies`, `Security - npm dependencies`, `Security - Workflows`
-- `Build - backend`, `Build - frontend`
+- `Build - backend / Build, scan and push`, `Build - frontend / Build, scan and push`
 - `PR title`
 
 The branch must also be up to date with `main`, so the checks have run on exactly the code that will be merged. Each check must come from GitHub Actions: a status with the same name sent by anything else doesn't count.
@@ -82,7 +82,7 @@ The Google Chat webhook URL is stored as the `GOOGLE_CHAT_WEBHOOK_URL` repositor
 | Frontend - Lint | ESLint, Prettier and the TypeScript types | — |
 | Frontend - Test | Vitest unit tests with coverage minimums | — |
 | E2E | Playwright (Chromium) against MongoDB and the backend started with Compose | Backend - Test, Frontend - Test |
-| Build - backend, Build - frontend | Build the image, scan it with Trivy, and push it to GHCR from `main` and release tags (see [Image publishing](#image-publishing)) | every check above |
+| Build - backend, Build - frontend | Build the image, scan it with Trivy, and push it to GHCR from `main` and release tags, with `.github/workflows/image.yml` (see [Image publishing](#image-publishing)) | every check above |
 | Notify - Google Chat | Posts the result of the run to Google Chat (see [Google Chat notifications](#google-chat-notifications)) | every other job |
 
 Every job except `E2E`, the two `Build` jobs and `Notify` starts at once, the security checks below included. If a unit test fails, `E2E` is skipped; if any check fails, no image is built or pushed. This was tested on the pull request that added the pipeline: a broken backend test turned `Backend - Test` red and `E2E` was skipped, and reverting it made every job green again.
@@ -242,7 +242,11 @@ Measured locally with `docker images`.
 
 ## Image publishing
 
-The two `Build` jobs start once every check has passed. Each one builds its image, scans it, and pushes it to GHCR when the run comes from a push to `main` or a release tag.
+The two `Build` jobs start once every check has passed. `pipeline.yml` calls the reusable workflow `.github/workflows/image.yml` once per image (`backend`, then `frontend`, through a matrix). That file reads top to bottom in three blocks:
+
+1. **Build** the image and keep it on the runner.
+2. **Scan** it with Trivy, and stop on a CRITICAL vulnerability.
+3. **Publish** it to GHCR with its provenance, SBOM and signed attestation, only for a push to `main` or a release tag.
 
 | Image | Name |
 | --- | --- |
@@ -259,7 +263,7 @@ Both packages are public and linked to this repository, so anyone can pull them 
 | Push to `main` | `dev`, `dev-<short sha>` | `development` | Yes |
 | Release tag `v1.2.3` | `1.2.3`, `1.2`, `latest` | `production` | Yes |
 
-`dev` and `latest` move with every build and are meant for people. Deployments use the image digest, or a tag that never moves (`dev-<short sha>`, `1.2.3`). There's no pushed tag named after the commit alone: the dev and prod builds of one commit are different images, and the first release showed such a tag (`sha-750b8ba`) moving from one to the other. `sha-<short sha>` is now only the local name of the image scanned on a pull request, or on a manual run from another branch. The backend also receives `VERSION` (`dev` or `1.2.3`) and `COMMIT`, which its `/health` endpoint returns. Each image has its own title and description, as labels and as annotations on the image index, which is where GHCR reads them.
+`dev` and `latest` move with every build and are meant for people. Deployments use the image digest, or a tag that never moves (`dev-<short sha>`, `1.2.3`). There's no pushed tag named after the commit alone: the dev and prod builds of one commit are different images, and the first release showed such a tag (`sha-750b8ba`) moving from one to the other. `sha-<short sha>` is now only the local name of the image scanned on a pull request, or on a manual run from another branch. The backend also receives `VERSION` (`dev` or `1.2.3`) and `COMMIT`, which its `/health` endpoint returns. The images carry the standard labels (source repository, commit, version, creation date) and the repository's description, also as an annotation on the image index, which is where GHCR reads it.
 
 ### Vulnerability scan
 
@@ -280,7 +284,7 @@ Each pushed image carries a detailed build provenance (`mode=max`: source, commi
 gh attestation verify oci://ghcr.io/oussema-fatnassi/ci-cd-m1/backend:dev -R oussema-fatnassi/ci-cd-m1
 ```
 
-Each `Build` job writes its image's tags and digest to the run's summary page, and exposes the digest as a job output (`backend-digest`, `frontend-digest`) for the deployment.
+The log of the push step shows each image's digest.
 
 ### Scan the image that is pushed
 
