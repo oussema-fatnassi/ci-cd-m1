@@ -42,7 +42,7 @@ A pull request into `main` can be merged only when these 13 checks have passed:
 
 - `Backend - Lint`, `Backend - Test`, `Frontend - Lint`, `Frontend - Test`, `E2E`
 - `Security - Secrets`, `Security - Dockerfiles`, `Security - Go dependencies`, `Security - npm dependencies`, `Security - Workflows`
-- `Build - backend`, `Build - frontend`
+- `Build - backend / Build, scan and push`, `Build - frontend / Build, scan and push`
 - `PR title`
 
 The branch must also be up to date with `main`, so the checks have run on exactly the code that will be merged. Each check must come from GitHub Actions: a status with the same name sent by anything else doesn't count.
@@ -82,9 +82,12 @@ The Google Chat webhook URL is stored as the `GOOGLE_CHAT_WEBHOOK_URL` repositor
 | Frontend - Lint | ESLint, Prettier and the TypeScript types | — |
 | Frontend - Test | Vitest unit tests with coverage minimums | — |
 | E2E | Playwright (Chromium) against MongoDB and the backend started with Compose | Backend - Test, Frontend - Test |
-| Build - backend, Build - frontend | Build the image, scan it with Trivy, and push it to GHCR from `main` and release tags (see [Image publishing](#image-publishing)) | every other job |
+| Build - backend, Build - frontend | Build the image, scan it with Trivy, and push it to GHCR from `main` and release tags, with `.github/workflows/image.yml` (see [Image publishing](#image-publishing)) | every check above |
+| Notify - Google Chat | Posts the result of the run to Google Chat (see [Google Chat notifications](#google-chat-notifications)) | every other job |
 
-Every job except `E2E` and the two `Build` jobs starts at once, the security checks below included. If a unit test fails, `E2E` is skipped; if any check fails, no image is built or pushed. This was tested on the pull request that added the pipeline: a broken backend test turned `Backend - Test` red and `E2E` was skipped, and reverting it made every job green again.
+Every job except `E2E`, the two `Build` jobs and `Notify` starts at once, the security checks below included. If a unit test fails, `E2E` is skipped; if any check fails, no image is built or pushed. This was tested on the pull request that added the pipeline: a broken backend test turned `Backend - Test` red and `E2E` was skipped, and reverting it made every job green again.
+
+Steps used by several jobs (checkout, Go and Node setup, the npm cache and install) are written once with a YAML anchor (`- &checkout`) and reused in the other jobs (`- *checkout`).
 
 ### Security checks
 
@@ -155,13 +158,25 @@ The time of a run is set by its longest chain of jobs: `Backend - Test`, then `E
 - `Backend - Test` has its own cache for the Go modules and the compiled packages, `-race` builds included. The other Go jobs share `setup-go`'s cache, which only the first job to finish saves, so the test builds used to be compiled again on every run (about 60 s).
 - `-count=1` makes Go run every backend test against MongoDB, even when the cache holds a result for the same code.
 - `Backend - Test` starts MongoDB right after checkout, so the database boots while Go is being set up.
-- `E2E` builds and starts the backend in the background while it installs the npm packages and Playwright, then waits for it. The Compose output appears in the job log once it's done.
+- `E2E` builds and starts the backend in the background (`&`) while Playwright installs Chromium, then waits for it (`wait`), all in one step.
 - Playwright installs only Chromium's headless shell (`--only-shell`), the only browser the tests use.
 - `npm ci` runs with `--no-audit`. Once the npm cache is restored, the audit it runs after installing is its only network request: it never fails the job, and it took up to 80 s when the registry was slow. `Security - npm dependencies` runs the real audit.
 
 The slowest part of `E2E` is now building the backend image (about 40 s, with no layer cache) and installing Playwright's system packages.
 
 The two `Build` jobs, added afterwards, wait for every check and add about 1 to 1.5 minutes: a pull request now takes about 4 min 20 s from start to finish.
+
+### Google Chat notifications
+
+The last job, `Notify - Google Chat`, runs after every run that isn't cancelled, whether the checks passed or failed. It posts one message in the team's Chat space, with one thread per branch:
+
+- the status (passed or failed) and the branch or tag
+- the commit, with a link, and its first line (the title, for a pull request)
+- the author
+- on failure, the jobs that failed
+- a link to the run, where each failed job's log gives the reason
+
+The webhook URL is the `GOOGLE_CHAT_WEBHOOK_URL` secret. The message is built with `jq` and sent with `curl --fail`: a quote in a commit message can't break it, and a refused message fails the job. The job needs no permission. It isn't a required check, so a Google Chat outage can't block a merge. A cancelled run sends nothing: a new push to a pull request cancels its older run.
 
 ### Run a job locally
 
@@ -227,7 +242,11 @@ Measured locally with `docker images`.
 
 ## Image publishing
 
-The two `Build` jobs start once every check has passed. Each one builds its image, scans it, and pushes it to GHCR when the run comes from a push to `main` or a release tag.
+The two `Build` jobs start once every check has passed. `pipeline.yml` calls the reusable workflow `.github/workflows/image.yml` once per image (`backend`, then `frontend`, through a matrix). That file reads top to bottom in three blocks:
+
+1. **Build** the image and keep it on the runner.
+2. **Scan** it with Trivy, and stop on a CRITICAL vulnerability.
+3. **Publish** it to GHCR with its provenance, SBOM and signed attestation, only for a push to `main` or a release tag.
 
 | Image | Name |
 | --- | --- |
@@ -244,14 +263,14 @@ Both packages are public and linked to this repository, so anyone can pull them 
 | Push to `main` | `dev`, `dev-<short sha>` | `development` | Yes |
 | Release tag `v1.2.3` | `1.2.3`, `1.2`, `latest` | `production` | Yes |
 
-`dev` and `latest` move with every build and are meant for people. Deployments use the image digest, or a tag that never moves (`dev-<short sha>`, `1.2.3`). There's no pushed tag named after the commit alone: the dev and prod builds of one commit are different images, and the first release showed such a tag (`sha-750b8ba`) moving from one to the other. `sha-<short sha>` is now only the local name of the image scanned on a pull request, or on a manual run from another branch. The backend also receives `VERSION` (`dev` or `1.2.3`) and `COMMIT`, which its `/health` endpoint returns. Each image has its own title and description, as labels and as annotations on the image index, which is where GHCR reads them.
+`dev` and `latest` move with every build and are meant for people. Deployments use the image digest, or a tag that never moves (`dev-<short sha>`, `1.2.3`). There's no pushed tag named after the commit alone: the dev and prod builds of one commit are different images, and the first release showed such a tag (`sha-750b8ba`) moving from one to the other. `sha-<short sha>` is now only the local name of the image scanned on a pull request, or on a manual run from another branch. The backend also receives `VERSION` (`dev` or `1.2.3`) and `COMMIT`, which its `/health` endpoint returns. The images carry the standard labels (source repository, commit, version, creation date) and the repository's description, also as an annotation on the image index, which is where GHCR reads it.
 
 ### Vulnerability scan
 
 Trivy scans every image before it's pushed: the Alpine packages, and for the backend the Go libraries compiled into the binary. Only vulnerabilities that have a fix count (`--ignore-unfixed`).
 
 - A CRITICAL vulnerability fails the job, so the image is never pushed. HIGH and lower are reported without blocking.
-- The results go to the Security tab (Code scanning, categories `trivy-backend` and `trivy-frontend`) and to the run's summary page.
+- The results go to the Security tab (Code scanning, categories `trivy-backend` and `trivy-frontend`), and the job log shows a table of the HIGH and CRITICAL ones.
 - Trivy is downloaded at a fixed version and checked against its SHA-256. It isn't run through `aquasecurity/trivy-action`, whose tags were moved to credential-stealing code in March 2026.
 - `apk upgrade` in both runtime stages took the frontend image from 36 vulnerabilities (5 CRITICAL, 31 HIGH) to 6, all in nginx itself (4 CRITICAL, 2 HIGH), and the backend from 10 HIGH to none.
 
@@ -265,7 +284,7 @@ Each pushed image carries a detailed build provenance (`mode=max`: source, commi
 gh attestation verify oci://ghcr.io/oussema-fatnassi/ci-cd-m1/backend:dev -R oussema-fatnassi/ci-cd-m1
 ```
 
-Each `Build` job writes its image's tags, digest and vulnerability counts to the run's summary page, and exposes the digest as a job output (`backend-digest`, `frontend-digest`) for the deployment.
+The log of the push step shows each image's digest.
 
 ### Scan the image that is pushed
 
@@ -282,6 +301,8 @@ There's no layer cache between runs. It was tried with GitHub's cache (`type=gha
 | `docker-compose.prod.yml` | With `docker-compose.yml` only | Runs the images published on GHCR for a given `TAG` instead of building them. Without `TAG`, Compose stops with an error. The images are `linux/amd64`: on an Apple Silicon Mac, Docker runs them through emulation. |
 
 Every published port is bound to `127.0.0.1`, so only your own computer can reach it. `Security - Dockerfiles` checks both setups on every run with `docker compose config`.
+
+MongoDB runs as a one-node replica set. Its health check creates the replica set on the first start, and reports healthy only once the node accepts writes. So `docker compose up --wait` and the backend's `depends_on` both wait for a database that's ready to use.
 
 ```bash
 export TAG=dev

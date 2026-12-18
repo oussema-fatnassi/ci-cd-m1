@@ -29,12 +29,15 @@ jobs:
       run:
         working-directory: BACKEND
     steps:
-      - name: Check out the code
+      # A step marked &name is written once and reused in later jobs as *name (YAML anchor).
+      - &checkout
+        name: Check out the code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up Go
+      - &setup-go
+        name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
@@ -71,11 +74,9 @@ jobs:
     env:
       COVERAGE_MIN: "43"
     steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
 
+      # Started first, so MongoDB boots while Go is being set up.
       - name: Start MongoDB
         working-directory: .
         run: |
@@ -100,21 +101,9 @@ jobs:
           restore-keys: go-test-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-
           lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
 
-      - name: Wait for MongoDB to be a replica set primary
+      - name: Wait for MongoDB
         working-directory: .
-        run: |
-          docker compose up -d --wait mongo
-          for _ in $(seq 1 30); do
-            primary="$(docker compose exec -T mongo mongosh --quiet --eval 'db.hello().isWritablePrimary' || true)"
-            if [ "$primary" = "true" ]; then
-              echo "MongoDB is ready"
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "::error::MongoDB did not become a writable replica set primary."
-          docker compose logs mongo
-          exit 1
+        run: docker compose up -d --wait mongo
 
       - name: Run the tests
         env:
@@ -161,18 +150,17 @@ jobs:
       run:
         working-directory: FRONTEND
     steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
 
-      - name: Set up Node
+      - &setup-node
+        name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: FRONTEND/.nvmrc
           package-manager-cache: false
 
-      - name: Cache the npm downloads
+      - &npm-cache
+        name: Cache the npm downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.npm
@@ -180,7 +168,8 @@ jobs:
           restore-keys: npm-${{ runner.os }}-
           lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
 
-      - name: Install the dependencies
+      - &npm-install
+        name: Install the dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Run ESLint
@@ -200,27 +189,10 @@ jobs:
       run:
         working-directory: FRONTEND
     steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: FRONTEND/.nvmrc
-          package-manager-cache: false
-
-      - name: Cache the npm downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('FRONTEND/package-lock.json') }}
-          restore-keys: npm-${{ runner.os }}-
-          lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
-
-      - name: Install the dependencies
-        run: npm ci --ignore-scripts --no-audit --no-fund
+      - *checkout
+      - *setup-node
+      - *npm-cache
+      - *npm-install
 
       - name: Run the unit tests with coverage
         run: npm run test:unit:coverage -- --reporter=default --reporter=junit --outputFile.junit=junit.xml
@@ -252,12 +224,14 @@ jobs:
       run:
         working-directory: FRONTEND
     steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
+      - *setup-node
+      - *npm-cache
+      - *npm-install
 
-      - name: Start MongoDB and the backend in the background
+      # Building the backend image takes about a minute: Docker builds it in the
+      # background (&) while Playwright installs Chromium, then the step waits for it.
+      - name: Start the backend and install Chromium
         working-directory: .
         run: |
           cp BACKEND/.env.example BACKEND/.env
@@ -265,50 +239,10 @@ jobs:
             -e "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/" \
             -e "s/^JWT_REFRESH_SECRET=.*/JWT_REFRESH_SECRET=$(openssl rand -hex 32)/" \
             BACKEND/.env
-          (
-            if docker compose up -d --build --wait mongo backend; then
-              echo 0 > "$RUNNER_TEMP/compose.status"
-            else
-              echo 1 > "$RUNNER_TEMP/compose.status"
-            fi
-          ) > "$RUNNER_TEMP/compose.log" 2>&1 < /dev/null &
-
-      - name: Set up Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: FRONTEND/.nvmrc
-          package-manager-cache: false
-
-      - name: Cache the npm downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.npm
-          key: npm-${{ runner.os }}-${{ hashFiles('FRONTEND/package-lock.json') }}
-          restore-keys: npm-${{ runner.os }}-
-          lookup-only: ${{ startsWith(github.ref, 'refs/tags/') }}
-
-      - name: Install the dependencies
-        run: npm ci --ignore-scripts --no-audit --no-fund
-
-      - name: Install Chromium for Playwright
-        run: npx --no-install playwright install --with-deps --only-shell chromium
-
-      - name: Wait for MongoDB and the backend
-        working-directory: .
-        run: |
-          for _ in $(seq 1 180); do
-            if [ -f "$RUNNER_TEMP/compose.status" ]; then
-              break
-            fi
-            sleep 1
-          done
-          echo "::group::Docker Compose output"
-          cat "$RUNNER_TEMP/compose.log"
-          echo "::endgroup::"
-          if [ "$(cat "$RUNNER_TEMP/compose.status" 2>/dev/null)" != "0" ]; then
-            echo "::error::MongoDB and the backend did not start."
-            exit 1
-          fi
+          docker compose up -d --build --wait mongo backend &
+          compose=$!
+          (cd FRONTEND && npx --no-install playwright install --with-deps --only-shell chromium)
+          wait "$compose"
           curl --fail --silent --show-error http://localhost:8080/api/v1/health
 
       - name: Run the end-to-end tests
@@ -361,10 +295,7 @@ jobs:
       HADOLINT_VERSION: "2.16.1"
       HADOLINT_SHA256: a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244
     steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
 
       - name: Install hadolint
         run: |
@@ -393,18 +324,8 @@ jobs:
       run:
         working-directory: BACKEND
     steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          check-latest: true
-          cache-dependency-path: BACKEND/go.sum
-          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+      - *checkout
+      - *setup-go
 
       - name: Check for known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
@@ -417,16 +338,8 @@ jobs:
       run:
         working-directory: FRONTEND
     steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: FRONTEND/.nvmrc
-          package-manager-cache: false
+      - *checkout
+      - *setup-node
 
       - name: Check the production dependencies for known vulnerabilities
         run: npm audit --omit=dev --audit-level=high
@@ -441,10 +354,7 @@ jobs:
       ZIZMOR_VERSION: "1.33.1"
       ZIZMOR_SHA256: 3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43
     steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *checkout
 
       - name: Install actionlint and zizmor
         run: |
@@ -480,197 +390,79 @@ jobs:
       - go-dependencies
       - npm-dependencies
       - workflows
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      packages: write # push the images to GHCR
-      id-token: write # sign the build provenance attestation
-      attestations: write # store the build provenance attestation
-      security-events: write # upload the Trivy scan to the Security tab
-    outputs:
-      backend-digest: ${{ steps.summary.outputs.backend-digest }}
-      frontend-digest: ${{ steps.summary.outputs.frontend-digest }}
-    env:
-      TRIVY_VERSION: "0.77.0"
-      TRIVY_SHA256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
-      # Images are pushed only by a push to main or a release tag: never from a
-      # pull request, and never from a manual run.
-      PUSH: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - image: backend
             context: BACKEND
-            description: War of Tanks API (Go, Gin), storing players and matches in MongoDB
           - image: frontend
             context: FRONTEND
-            description: War of Tanks web app (React) and Unity WebGL game, served by nginx
+    # What image.yml needs to push and sign the image.
+    permissions:
+      contents: read
+      packages: write # push the images to GHCR
+      id-token: write # sign the build provenance attestation
+      attestations: write # store the build provenance attestation
+      security-events: write # upload the Trivy scan to the Security tab
+    # zizmor prefers the newer "$/" form, but actionlint doesn't accept it yet.
+    uses: ./.github/workflows/image.yml # zizmor: ignore[self-repository]
+    with:
+      image: ${{ matrix.image }}
+      context: ${{ matrix.context }}
+
+  notify:
+    name: Notify - Google Chat
+    needs:
+      - backend-lint
+      - backend-test
+      - frontend-lint
+      - frontend-test
+      - e2e
+      - secrets
+      - dockerfiles
+      - go-dependencies
+      - npm-dependencies
+      - workflows
+      - build
+    # Runs after a success or a failure, not when the run is cancelled.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
     steps:
-      - name: Check out the code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          cache-binary: false
-
-      - name: Generate the image tags and labels
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+      - name: Send the result to Google Chat
         env:
-          # GHCR reads the description from the image index once provenance is attached.
-          DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
-        with:
-          images: ghcr.io/${{ github.repository }}/${{ matrix.image }}
-          # sha-<short sha> is only the local name for the scan on pull requests and manual
-          # runs from other branches. Never pushed: the dev and prod builds of one commit
-          # are different images.
-          tags: |
-            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/main' }}
-            type=raw,value=dev-{{sha}},enable=${{ github.ref == 'refs/heads/main' }}
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=sha,enable=${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
-          labels: |
-            org.opencontainers.image.title=War of Tanks ${{ matrix.image }}
-            org.opencontainers.image.description=${{ matrix.description }}
-          annotations: |
-            org.opencontainers.image.title=War of Tanks ${{ matrix.image }}
-            org.opencontainers.image.description=${{ matrix.description }}
-
-      - name: Build the image
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: ${{ matrix.context }}
-          build-args: |
-            APP_ENV=${{ startsWith(github.ref, 'refs/tags/v') && 'production' || 'development' }}
-            VERSION=${{ steps.meta.outputs.version }}
-            COMMIT=${{ github.sha }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          load: true
-          push: false
-          provenance: false
-          sbom: false
-
-      - name: Install Trivy
+          WEBHOOK: ${{ secrets.GOOGLE_CHAT_WEBHOOK_URL }}
+          NEEDS: ${{ toJSON(needs) }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          MESSAGE: ${{ github.event.pull_request.title || github.event.head_commit.message }}
+          AUTHOR: ${{ github.actor }}
         run: |
-          curl -sSfL -o "$RUNNER_TEMP/trivy.tar.gz" \
-            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
-          echo "${TRIVY_SHA256}  $RUNNER_TEMP/trivy.tar.gz" | sha256sum --check --strict
-          tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP" trivy
-
-      - name: Scan the image with Trivy
-        id: scan
-        env:
-          IMAGE: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
-        run: |
-          "$RUNNER_TEMP/trivy" image \
-            --scanners vuln \
-            --ignore-unfixed \
-            --no-progress \
-            --skip-version-check \
-            --format json \
-            --output "$RUNNER_TEMP/trivy.json" \
-            "$IMAGE"
-          "$RUNNER_TEMP/trivy" convert --format sarif --output "$RUNNER_TEMP/trivy.sarif" "$RUNNER_TEMP/trivy.json"
-          "$RUNNER_TEMP/trivy" convert --format table --severity HIGH,CRITICAL "$RUNNER_TEMP/trivy.json"
-
-      - name: Upload the scan to the Security tab
-        if: ${{ !cancelled() && !env.ACT && steps.scan.outcome == 'success' }}
-        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
-        with:
-          sarif_file: ${{ runner.temp }}/trivy.sarif
-          category: trivy-${{ matrix.image }}
-
-      - name: Fail on critical vulnerabilities
-        env:
-          IMAGE_NAME: ${{ matrix.image }}
-        run: |
-          if ! "$RUNNER_TEMP/trivy" convert \
-              --severity CRITICAL \
-              --exit-code 1 \
-              --format json \
-              --output /dev/null \
-              "$RUNNER_TEMP/trivy.json"; then
-            echo "::error::The ${IMAGE_NAME} image has CRITICAL vulnerabilities that have a fix. Update the base image or the dependency, or add an exception with its reason to .trivyignore."
-            exit 1
+          if [ -z "$WEBHOOK" ]; then
+            echo "::warning::No GOOGLE_CHAT_WEBHOOK_URL secret in this run: no message sent."
+            exit 0
           fi
-          echo "No CRITICAL vulnerability with a fix in the ${IMAGE_NAME} image."
 
-      - name: Log in to GHCR
-        if: ${{ env.PUSH == 'true' }}
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      # Same inputs as "Build the image": every layer comes from the builder's cache,
-      # so the pushed image has the same content as the scanned one.
-      - name: Push the image with its provenance and SBOM
-        id: push
-        if: ${{ env.PUSH == 'true' }}
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: ${{ matrix.context }}
-          build-args: |
-            APP_ENV=${{ startsWith(github.ref, 'refs/tags/v') && 'production' || 'development' }}
-            VERSION=${{ steps.meta.outputs.version }}
-            COMMIT=${{ github.sha }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          annotations: ${{ steps.meta.outputs.annotations }}
-          push: true
-          provenance: mode=max
-          sbom: true
-
-      - name: Attest the build provenance
-        if: ${{ env.PUSH == 'true' }}
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ghcr.io/${{ github.repository }}/${{ matrix.image }}
-          subject-digest: ${{ steps.push.outputs.digest }}
-          push-to-registry: true
-          # Storage records only exist for organization-owned repositories.
-          create-storage-record: false
-
-      - name: Write the summary
-        id: summary
-        if: ${{ !cancelled() }}
-        env:
-          IMAGE_NAME: ${{ matrix.image }}
-          TAGS: ${{ steps.meta.outputs.tags }}
-          DIGEST: ${{ steps.push.outputs.digest }}
-        run: |
-          {
-            echo "### ${IMAGE_NAME} image"
-            echo
-            if [ -n "$DIGEST" ]; then
-              echo "Pushed to GHCR with digest \`${DIGEST}\`."
-            else
-              echo "Built and scanned, not pushed: images are pushed only from \`main\` and \`v*\` tags."
-            fi
-            echo
-            while IFS= read -r tag; do
-              echo "- \`${tag}\`"
-            done <<< "$TAGS"
-            if [ -f "$RUNNER_TEMP/trivy.json" ]; then
-              echo
-              echo "Trivy, vulnerabilities with a fix (after \`.trivyignore\`):"
-              echo
-              echo "| Critical | High | Medium | Low |"
-              echo "| --- | --- | --- | --- |"
-              jq -r '[.Results[]?.Vulnerabilities[]?.Severity] as $s
-                | [("CRITICAL", "HIGH", "MEDIUM", "LOW") as $level | $s | map(select(. == $level)) | length]
-                | "| " + (map(tostring) | join(" | ")) + " |"' "$RUNNER_TEMP/trivy.json"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-          if [ -n "$DIGEST" ]; then
-            echo "${IMAGE_NAME}-digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          failed="$(jq -r 'to_entries | map(select(.value.result == "failure") | .key) | join(", ")' <<< "$NEEDS")"
+          if [ -z "$failed" ]; then
+            text="*Pipeline passed* on \`$BRANCH\`"
+          else
+            text="*Pipeline failed* on \`$BRANCH\`"
           fi
+          text+=$'\n'"Commit: <$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$SHA|${SHA:0:7}> ${MESSAGE%%$'\n'*}"
+          text+=$'\n'"Author: $AUTHOR"
+          if [ -n "$failed" ]; then
+            text+=$'\n'"Failed jobs: $failed"
+          fi
+          text+=$'\n'"<$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID|Open the run>"
+
+          # One thread per branch in the Chat space
+          thread="$(jq -rn --arg branch "$BRANCH" '$branch | @uri')"
+          jq -n --arg text "$text" '{text: $text}' \
+            | curl --fail --silent --show-error --max-time 15 \
+                --header 'Content-Type: application/json' --data @- \
+                "$WEBHOOK&threadKey=$thread&messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD" \
+                > /dev/null
+          echo "Message sent to Google Chat."

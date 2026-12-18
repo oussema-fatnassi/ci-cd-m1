@@ -6,16 +6,18 @@ services:
       - mongodb_data:/data/db
     networks:
       - waroftanks_network
+    # Healthy only once the replica set exists and this node accepts writes.
     healthcheck:
       test: >
-        mongosh --eval "
-          try { rs.status().ok }
-          catch(e) { rs.initiate({_id:'rs0', members:[{_id:0, host:'mongo:27017'}]}); }
+        mongosh --quiet --eval "
+          try { rs.status(); } catch (e) { rs.initiate({_id: 'rs0', members: [{_id: 0, host: 'mongo:27017'}]}); }
+          if (!db.hello().isWritablePrimary) { quit(1); }
         "
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 10s
+      start_period: 30s
+      start_interval: 2s
 
   backend:
     build: ./BACKEND
