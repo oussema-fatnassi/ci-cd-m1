@@ -1,13 +1,17 @@
 # Runs the images pushed to GHCR by the pipeline instead of building them.
 # Usage: TAG=dev docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 # Use without the override file: only the frontend port is published.
+# The pipeline builds linux/amd64 images only: on an ARM computer (Apple Silicon),
+# Docker runs them through emulation.
 services:
   backend:
     image: ghcr.io/oussema-fatnassi/ci-cd-m1/backend:${TAG:?Set TAG, for example TAG=dev or TAG=1.0.0}
+    platform: linux/amd64
     build: !reset null
     pull_policy: always
 
   frontend:
     image: ghcr.io/oussema-fatnassi/ci-cd-m1/frontend:${TAG:?Set TAG, for example TAG=dev or TAG=1.0.0}
+    platform: linux/amd64
     build: !reset null
     pull_policy: always
